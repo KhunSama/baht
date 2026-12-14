@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+/*
+  Baht design tokens (see context.md §11.2).
+  Components use semantic names (bg-background, text-primary, ...) so the
+  theme can change in one place. Values are starting points; re-check
+  contrast before shipping.
+*/
+:root {
+  --background: #fafafc;
+  --surface: #ffffff;
+  --foreground: #18181b;
+  --muted: #71717a;
+  --border: #e4e4e7;
+  --primary: #7c3aed;
+  --primary-hover: #6d28d9;
+  --primary-soft: #f3e8ff;
+  --primary-foreground: #ffffff;
+  --success: #16a34a;
+  --destructive: #dc2626;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0b0b0f;
+    --surface: #17171c;
+    --foreground: #f4f4f5;
+    --muted: #a1a1aa;
+    --border: #2a2a32;
+    --primary: #a78bfa;
+    --primary-hover: #c4b5fd;
+    --primary-soft: #2e1f52;
+    --primary-foreground: #18181b;
+    --success: #4ade80;
+    --destructive: #f87171;
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-success: var(--success);
+  --color-destructive: var(--destructive);
+  --font-sans:
+    "Inter Variable", "Noto Sans Thai Variable", system-ui, sans-serif;
+  --radius-card: 1rem;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
