@@ -1,4 +1,5 @@
 import "server-only";
+import { enqueueAiJob } from "@/features/ai/jobs";
 import { z } from "zod";
 import { getLineEnv } from "@/lib/env";
 import { replyText } from "@/lib/line/client";
@@ -10,6 +11,10 @@ import {
   type EventResult,
   type ProcessorDeps,
 } from "./processor";
+import {
+  confirmTransactionProposal,
+  cancelTransactionProposal,
+} from "@/features/transactions/proposals";
 
 const claimRowSchema = z.object({
   outcome: z.enum(["claimed", "duplicate"]),
@@ -69,7 +74,18 @@ function createDeps(): ProcessorDeps {
       return user.is_active ? { id: user.id } : null;
     },
 
-    reply: (replyToken, text) => replyText(replyToken, text),
+    enqueueText: (userId, lineUserId, lineMessageId, messageText) =>
+      enqueueAiJob({ userId, lineUserId, lineMessageId, messageText }),
+    confirmProposal: async (userId, proposalId) => {
+      const result = await confirmTransactionProposal(
+        userId,
+        proposalId,
+      );
+      return result.outcome;
+    },
+
+  cancelProposal: (userId, proposalId) => cancelTransactionProposal(userId, proposalId),
+  reply: (replyToken, text) => replyText(replyToken, text),
   };
 }
 

@@ -10,14 +10,55 @@ export function migrationFiles(): string[] {
     .sort();
 }
 
-/** Boots a throwaway in-memory PostgreSQL and applies every migration in order. */
+/**
+ * Boots a throwaway in-memory PostgreSQL database
+ * and applies every migration in order.
+ */
 export async function createMigratedDb(): Promise<PGlite> {
   const db = new PGlite();
-  for (const file of migrationFiles()) {
-    await db.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf8"));
+
+  try {
+    // PGlite does not include Supabase roles by default.
+    // Create them before applying production migrations.
+    await db.exec(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_roles WHERE rolname = 'anon'
+        ) THEN
+          CREATE ROLE anon NOLOGIN;
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'
+        ) THEN
+          CREATE ROLE authenticated NOLOGIN;
+        END IF;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_roles WHERE rolname = 'service_role'
+        ) THEN
+          CREATE ROLE service_role NOLOGIN;
+        END IF;
+      END
+      $$;
+    `);
+
+    // Apply migrations in filename order.
+    for (const file of migrationFiles()) {
+      await db.exec(
+        readFileSync(join(MIGRATIONS_DIR, file), "utf8"),
+      );
+    }
+
+    return db;
+  } catch (error) {
+    // Close the temporary database if initialization fails.
+    await db.close();
+    throw error;
   }
-  return db;
 }
+
 
 export async function insertUser(db: PGlite, lineUserId: string) {
   const { rows } = await db.query<{ id: string }>(

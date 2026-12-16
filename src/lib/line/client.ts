@@ -41,3 +41,95 @@ export async function replyText(
 
   if (!response.ok) throw new LineApiError(response.status);
 }
+
+
+const PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push";
+
+type LinePostbackAction = {
+  type: "postback";
+  label: string;
+  data: string;
+  displayText?: string;
+};
+
+type LineTextMessage = {
+  type: "text";
+  text: string;
+};
+
+type LineButtonsMessage = {
+  type: "template";
+  altText: string;
+  template: {
+    type: "buttons";
+    text: string;
+    actions: LinePostbackAction[];
+  };
+};
+
+export type LineMessage = LineTextMessage | LineButtonsMessage;
+
+/**
+ * Sends a LINE message using an existing reply token.
+ */
+export async function replyMessages(
+  replyToken: string,
+  messages: LineMessage[],
+): Promise<void> {
+  const { LINE_CHANNEL_ACCESS_TOKEN } = getLineEnv();
+
+  const response = await fetch(REPLY_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}`,
+    },
+    body: JSON.stringify({
+      replyToken,
+      messages: messages.slice(0, 5),
+    }),
+    signal: AbortSignal.timeout(8_000),
+  });
+
+  if (!response.ok) {
+    throw new LineApiError(response.status);
+  }
+}
+/**
+ * Pushes a message to a LINE user without a reply token.
+ *
+ * Only call this for a verified, approved user.
+ * Push messages may count toward LINE's monthly messaging quota.
+ */
+
+export async function pushMessages(
+  lineUserId: string,
+  messages: LineMessage[],
+  retryKey: string,
+): Promise<void> {
+  const { LINE_CHANNEL_ACCESS_TOKEN } = getLineEnv();
+
+  const response = await fetch(PUSH_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}`,
+      "X-Line-Retry-Key": retryKey,
+    },
+    body: JSON.stringify({
+      to: lineUserId,
+      messages: messages.slice(0, 5),
+    }),
+    signal: AbortSignal.timeout(8_000),
+  });
+
+  // 200: LINE accepted the request.
+  // 409: LINE has already accepted a request with this retry key.
+  if (response.ok) return;
+  if (response.status === 409 && response.headers.has("x-line-accepted-request-id")) {
+    return;
+  }
+
+  throw new LineApiError(response.status);
+}
+
