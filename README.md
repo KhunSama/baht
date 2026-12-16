@@ -8,7 +8,7 @@ The full product and engineering specification lives in [`context.md`](./context
 
 ## Status
 
-**Phase 1: database foundation.** The Next.js app, theme, SQL migrations, a server-only Supabase client and database tests exist. LINE and AI integrations come in later phases (see the roadmap in `context.md` §17).
+**Phase 2: LINE webhook.** The Next.js app, theme, database, and a verified LINE webhook (signature check, duplicate-event protection, tester allowlist, basic reply) exist. Transaction extraction with AI comes in Phase 3 (see the roadmap in `context.md` §17).
 
 ## Tech stack
 
@@ -38,6 +38,10 @@ Open <http://localhost:3000>.
 | `npm run format`    | Format all files with Prettier                             |
 | `npm test`          | Run database tests (in-memory PostgreSQL, no setup needed) |
 | `npm run db:check`  | Verify your Supabase project has the migrations applied    |
+
+## LINE
+
+See [`docs/line-setup.md`](./docs/line-setup.md) for connecting a LINE Official Account, the tester allowlist and troubleshooting.
 
 ## Database
 

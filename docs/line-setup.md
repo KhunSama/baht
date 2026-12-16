@@ -1,0 +1,60 @@
+# LINE setup
+
+Baht talks to LINE through a **Messaging API channel** attached to a LINE Official Account. This page covers the Phase 2 pieces: the webhook and the tester allowlist. LIFF (the dashboard) is configured in Phase 4.
+
+## 1. Secrets
+
+Put these in `.env.local` for local work and in your hosting provider's environment settings (Vercel) for production. Never commit them.
+
+| Variable                    | Where to find it (LINE Developers console)        | Visibility  |
+| --------------------------- | ------------------------------------------------- | ----------- |
+| `LINE_CHANNEL_ID`           | Channel → Basic settings                          | server-only |
+| `LINE_CHANNEL_SECRET`       | Channel → Basic settings                          | server-only |
+| `LINE_CHANNEL_ACCESS_TOKEN` | Channel → Messaging API → Channel access token    | server-only |
+| `LINE_ALLOWED_USER_IDS`     | Comma-separated LINE user IDs of approved testers | server-only |
+
+Changing environment variables on Vercel requires a **redeploy** before they take effect.
+
+## 2. Webhook
+
+1. Channel → **Messaging API** → **Webhook URL**: `https://<your-domain>/api/line/webhook`
+2. Turn **Use webhook** on.
+3. Click **Verify**. It should report success (LINE sends an empty, signed request).
+4. In the LINE Official Account Manager, turn **off** _Auto-reply messages_ and _Greeting messages_, otherwise LINE sends its own replies next to Baht's.
+
+LINE cannot reach `localhost`. For local development, expose your dev server with an HTTPS tunnel and use the tunnel URL as the webhook URL.
+
+## 3. Tester allowlist
+
+Only LINE accounts listed in `LINE_ALLOWED_USER_IDS` can use Baht. Everyone else is told it is invite-only.
+
+To approve someone:
+
+1. Ask them to add the Official Account and send any message.
+2. Baht replies with their own LINE user ID (it starts with `U`).
+3. Add that ID to `LINE_ALLOWED_USER_IDS`, separated by commas, e.g. `Uaaa...,Ubbb...`.
+4. Redeploy (or restart `npm run dev`).
+
+Removing an ID revokes access. To block a user who is still listed, set `is_active = false` on their row in the `users` table.
+
+## 4. What the webhook does
+
+1. Reads the **raw** request body and verifies `x-line-signature` (HMAC-SHA256 with the channel secret, constant-time compare). Invalid or missing signatures get `401` and nothing is processed.
+2. Parses the events; a malformed event is skipped without dropping the others.
+3. Ignores group and room chats (one-to-one only for now).
+4. Claims each event in the database so a redelivered event is processed once.
+5. Checks the allowlist, creates the internal user on first contact, and replies.
+6. Returns `200`, or `500` if an event failed so LINE can redeliver (already-processed events are skipped).
+
+Logs contain counts and safe error codes only, never message text or tokens.
+
+## Troubleshooting
+
+| Symptom                               | Likely cause                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------------ |
+| **Verify** fails with 401             | Wrong `LINE_CHANNEL_SECRET` (or Vercel not redeployed after changing it)       |
+| **Verify** fails with 500             | `LINE_CHANNEL_ACCESS_TOKEN` or Supabase variables missing in the deployment    |
+| No reply to messages                  | Webhook is off, wrong URL, or the access token is invalid or expired           |
+| Two different replies                 | LINE auto-reply / greeting messages are still on                               |
+| Approved but still told "invite-only" | ID not in `LINE_ALLOWED_USER_IDS`, a typo or space, or not redeployed          |
+| Error `claim_webhook_event` not found | Migration `20261216000001_webhook_idempotency.sql` was not applied to Supabase |

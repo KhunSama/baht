@@ -1,50 +1,74 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { handleLineEvents } from "@/features/line/service";
+import { getLineEnv } from "@/lib/env";
+import { parseLineEvents, webhookBodySchema } from "@/lib/line/events";
+import { verifyLineSignature } from "@/lib/line/signature";
 
+// Response shape follows context.md section 10.6: { data, error }.
+function fail(status: number, code: string, message: string) {
+  return NextResponse.json(
+    { data: null, error: { code, message } },
+    { status },
+  );
+}
+
+/**
+ * LINE Messaging API webhook (context.md section 6.2).
+ *
+ * Order matters:
+ *  1. Read the RAW body (the signature covers the exact bytes LINE sent).
+ *  2. Verify the signature. Nothing else happens before this passes.
+ *  3. Only then parse and process the events.
+ */
 export async function POST(request: NextRequest) {
-  const secret = process.env.LINE_CHANNEL_SECRET;
-
-  if (!secret) {
-    console.error("Missing LINE_CHANNEL_SECRET");
-    return NextResponse.json(
-      { error: "Server configuration error" },
-      { status: 500 },
-    );
+  let channelSecret: string;
+  try {
+    channelSecret = getLineEnv().LINE_CHANNEL_SECRET;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "LINE env error");
+    return fail(500, "SERVER_MISCONFIGURED", "The server is not configured.");
   }
 
-  const body = await request.text();
-  const signature = request.headers.get("x-line-signature");
-
-  if (!signature) {
-    return NextResponse.json(
-      { error: "Missing signature" },
-      { status: 401 },
-    );
-  }
-
-  const expected = createHmac("sha256", secret)
-    .update(body)
-    .digest();
-
-  const received = Buffer.from(signature, "base64");
+  const rawBody = await request.text();
 
   if (
-    received.length !== expected.length ||
-    !timingSafeEqual(received, expected)
+    !verifyLineSignature(
+      rawBody,
+      request.headers.get("x-line-signature"),
+      channelSecret,
+    )
   ) {
-    return NextResponse.json(
-      { error: "Invalid signature" },
-      { status: 401 },
+    return fail(401, "INVALID_SIGNATURE", "Invalid signature.");
+  }
+
+  let json: unknown;
+  try {
+    json = JSON.parse(rawBody);
+  } catch {
+    return fail(400, "INVALID_JSON", "The request body is not valid JSON.");
+  }
+
+  const body = webhookBodySchema.safeParse(json);
+  if (!body.success) {
+    return fail(400, "VALIDATION_ERROR", "The request could not be processed.");
+  }
+
+  // LINE's "Verify" button in the console sends an empty events array.
+  const { events, invalidCount } = parseLineEvents(body.data.events);
+  const summary = await handleLineEvents(events);
+
+  console.log("LINE webhook handled", { ...summary, invalid: invalidCount });
+
+  // If something failed, answer 500 so LINE can redeliver (when redelivery is
+  // enabled). Events that already succeeded are skipped on redelivery thanks
+  // to idempotency, so this is safe.
+  if (summary.failed > 0) {
+    return fail(
+      500,
+      "PROCESSING_FAILED",
+      "Some events could not be processed.",
     );
   }
 
-  const payload = JSON.parse(body);
-
-  console.log("LINE webhook received", {
-    eventCount: Array.isArray(payload.events)
-      ? payload.events.length
-      : 0,
-  });
-
-  return NextResponse.json({ success: true });
+  return NextResponse.json({ data: { ...summary }, error: null });
 }

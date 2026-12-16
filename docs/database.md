@@ -9,6 +9,7 @@ Baht uses **Supabase PostgreSQL**. The schema lives in `supabase/migrations/` an
 | `20261214000001_initial_schema.sql`          | Seven tables, constraints, indexes, `updated_at` triggers                                                  |
 | `20261214000002_integrity_and_security.sql`  | Ownership triggers, atomic `confirm_transaction_proposal()`, Row Level Security, private `receipts` bucket |
 | `20261214000003_seed_default_categories.sql` | 10 expense + 6 income default categories (safe to re-run)                                                  |
+| `20261216000001_webhook_idempotency.sql`     | `claim_webhook_event()` (exactly-once event claiming) and `purge_old_webhook_events()` (retention)         |
 
 Migrations run in filename order. Create new ones with a later timestamp prefix.
 
@@ -72,6 +73,19 @@ select * from confirm_transaction_proposal(:user_id, :proposal_id);
 The proposal row is locked with `FOR UPDATE`, so two simultaneous confirmations cannot both succeed. Expiry is enforced here, in the database.
 
 `expire_stale_proposals()` marks overdue open proposals as expired (housekeeping; call it on a schedule later).
+
+## Webhook idempotency and retention
+
+LINE may deliver the same event more than once. `claim_webhook_event(event_id, message_id, event_type, line_user_id)` returns `outcome` and `event_row_id`:
+
+| `outcome`   | Meaning                                                                     |
+| ----------- | --------------------------------------------------------------------------- |
+| `claimed`   | First delivery (or a retry of a **failed** event). The caller processes it. |
+| `duplicate` | Already processed, or still in progress. The caller skips it.               |
+
+The unique index on `line_webhook_event_id` decides the winner, so two simultaneous requests cannot both claim an event. `webhook_events` stores metadata only (ids, type, status, a safe error code), never message text.
+
+`purge_old_webhook_events(days default 30)` deletes finished (`processed` / `failed`) rows older than the window. Run it occasionally (for example from the SQL Editor, or a scheduled job later): `select purge_old_webhook_events(30);`
 
 ## Security model
 
