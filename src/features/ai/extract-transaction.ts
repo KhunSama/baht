@@ -96,6 +96,7 @@ Rules:
 - Return type "unknown" if the message is not a financial transaction.
 - For an unknown or missing amount, return null.
 - Currency must be THB for this prototype.
+- description names only the item or source, without the amount, currency or date.
 - Suggest a short category name.
 - The message was sent on ${today} (${weekday}), Asia/Bangkok.
 - Return date as YYYY-MM-DD, resolving words such as "เมื่อวาน" or "last Friday".

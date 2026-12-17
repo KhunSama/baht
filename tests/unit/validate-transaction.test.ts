@@ -43,3 +43,27 @@ describe("validateTransaction", () => {
     }
   });
 });
+
+describe("description", () => {
+  it.each([
+    ["ค่าข้าว 60 บาท", "ค่าข้าว"],
+    ["Paid 450 THB for groceries", "Paid for groceries"],
+    ["กาแฟ ฿85", "กาแฟ"],
+    ["7-Eleven snacks", "7-Eleven snacks"],
+  ])("removes the price from %s", (description, expected) => {
+    const result = validateTransaction(
+      {
+        type: "expense",
+        amount: 120,
+        currency: "THB",
+        description,
+        category: "Food",
+        date: "2026-12-17",
+        needs_clarification: false,
+      },
+      categories,
+      now,
+    );
+    expect(result).toMatchObject({ description: expected });
+  });
+});

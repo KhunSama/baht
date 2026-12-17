@@ -38,12 +38,22 @@ function checkDate(value: string | null, now: Date): string | null {
   return days >= -366 && days <= 1 ? value : null;
 }
 
+/** The amount has its own field, so drop "120 บาท" and the like. */
+function withoutPrice(description: string): string {
+  return description
+    .replace(/฿\s*\d[\d,]*(\.\d+)?/g, " ")
+    .replace(/\d[\d,]*(\.\d+)?\s*(บาท|฿|(baht|thb)\b)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function validateTransaction(
   input: Extracted,
   categories: Category[],
   now = new Date(),
 ) {
   const data = extractedSchema.parse(input);
+  const description = withoutPrice(data.description);
   const issues: string[] = [];
 
   if (data.type === "unknown") {
@@ -61,7 +71,7 @@ export function validateTransaction(
     issues.push("Amount exceeds two decimal places");
   }
 
-  if (!data.description.trim()) {
+  if (!description) {
     issues.push("Missing description");
   }
 
@@ -100,7 +110,7 @@ export function validateTransaction(
     amount: data.amount,
     type: data.type,
     currency: data.currency,
-    description: data.description.trim(),
+    description,
     categoryId: category?.id ?? null,
     date,
     issues,
