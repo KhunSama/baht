@@ -1,6 +1,6 @@
-
 "use client";
 
+import DashboardView from "@/features/dashboard/dashboard-view";
 import { useEffect, useState } from "react";
 
 type LoginState =
@@ -89,19 +89,7 @@ export default function DashboardPage() {
           <p>กำลังเข้าสู่ระบบด้วย LINE...</p>
         )}
 
-        {state === "authenticated" && (
-          <div className="space-y-3">
-            <h2 className="text-xl font-semibold">
-              เข้าสู่ระบบสำเร็จ!
-            </h2>
-            <p>
-              ยินดีต้อนรับสู่ Baht Dashboard
-            </p>
-            <p className="text-sm text-gray-500">
-              Financial dashboard coming next.
-            </p>
-          </div>
-        )}
+        {state === "authenticated" && <DashboardView />}
 
         {state === "unauthorized" && (
           <p>
