@@ -1,36 +1,56 @@
+
 import type { LineEvent } from "@/lib/line/events";
 import { parseTransactionPostback } from "@/lib/line/postback";
+import { handleLineCommand } from "./commands";
 import { messages } from "./messages";
 
 /**
  * Handles ONE verified LINE event.
  *
- * All side effects (database, LINE API) are injected through `deps`, so this
- * file holds only the decisions and can be unit-tested without a network.
- * Real dependencies are wired up in `service.ts`.
+ * Database and LINE API operations are injected through deps,
+ * allowing this processor to be unit-tested without network access.
  *
- * Phase 2 scope: identify the sender, enforce the allowlist, avoid duplicate
- * work, and send a basic reply. Reading transactions arrives in Phase 3.
+ * Supports:
+ * - LINE user authorization
+ * - Webhook event idempotency
+ * - Rich Menu commands
+ * - AI transaction queueing
+ * - Transaction confirmation, editing, and cancellation
  */
 export type ClaimResult =
-  { outcome: "claimed"; eventRowId: string } | { outcome: "duplicate" };
+  | { outcome: "claimed"; eventRowId: string }
+  | { outcome: "duplicate" };
 
 export type ProcessorDeps = {
-  /** Atomically claim an event id so it is processed only once. */
+  /** Atomically claim an event so it is processed only once. */
   claimEvent(input: {
     webhookEventId: string | null;
     messageId: string | null;
     eventType: string;
     lineUserId: string;
   }): Promise<ClaimResult>;
-  /** Record how processing ended. `errorCode` must be safe (no personal data). */
+
+  /** Record the final event status without sensitive information. */
   finishEvent(
     eventRowId: string,
-    result: { status: "processed" | "failed"; errorCode?: string },
+    result: {
+      status: "processed" | "failed";
+      errorCode?: string;
+    },
   ): Promise<void>;
-  /** Returns the internal user if the LINE account is approved, else null. */
-  resolveUser(lineUserId: string): Promise<{ id: string } | null>;
-  reply(replyToken: string, text: string): Promise<void>;
+
+  /** Resolve an approved and active LINE user. */
+  resolveUser(
+    lineUserId: string,
+  ): Promise<{ id: string } | null>;
+
+  /** Send a LINE reply. */
+  reply(
+    replyToken: string,
+    text: string,
+  ): Promise<void>;
+
+  /** Queue a financial message for Gemini processing. */
   enqueueText(
     userId: string,
     lineUserId: string,
@@ -38,6 +58,7 @@ export type ProcessorDeps = {
     text: string,
   ): Promise<void>;
 
+  /** Confirm a transaction proposal. */
   confirmProposal(
     userId: string,
     proposalId: string,
@@ -49,9 +70,13 @@ export type ProcessorDeps = {
     | "not_found"
   >;
 
-  /** Remember which proposal the next message corrects. False if not editable. */
-  startEdit(userId: string, proposalId: string): Promise<boolean>;
+  /** Start editing an existing transaction proposal. */
+  startEdit(
+    userId: string,
+    proposalId: string,
+  ): Promise<boolean>;
 
+  /** Cancel a transaction proposal. */
   cancelProposal(
     userId: string,
     proposalId: string,
@@ -64,16 +89,28 @@ export type ProcessorDeps = {
   >;
 };
 
-export type EventResult = "processed" | "duplicate" | "ignored" | "failed";
+export type EventResult =
+  | "processed"
+  | "duplicate"
+  | "ignored"
+  | "failed";
 
+/**
+ * Process one verified LINE webhook event.
+ */
 export async function processEvent(
   event: LineEvent,
   deps: ProcessorDeps,
 ): Promise<EventResult> {
-  // Only one-to-one chats are supported. Group/room events may not even carry
-  // a user id, so they are ignored safely (context.md section 6.2).
   const lineUserId = event.source?.userId;
-  if (event.source?.type !== "user" || !lineUserId) return "ignored";
+
+  // Only one-to-one LINE conversations are supported.
+  if (
+    event.source?.type !== "user" ||
+    !lineUserId
+  ) {
+    return "ignored";
+  }
 
   const claim = await deps.claimEvent({
     webhookEventId: event.webhookEventId ?? null,
@@ -81,7 +118,10 @@ export async function processEvent(
     eventType: event.type,
     lineUserId,
   });
-  if (claim.outcome === "duplicate") return "duplicate";
+
+  if (claim.outcome === "duplicate") {
+    return "duplicate";
+  }
 
   try {
     await dispatch(event, lineUserId, deps);
@@ -91,15 +131,21 @@ export async function processEvent(
         status: "failed",
         errorCode: errorCodeFor(error),
       })
-      // Recording the failure must never mask the original problem.
       .catch(() => undefined);
+
     return "failed";
   }
 
-  await deps.finishEvent(claim.eventRowId, { status: "processed" });
+  await deps.finishEvent(claim.eventRowId, {
+    status: "processed",
+  });
+
   return "processed";
 }
 
+/**
+ * Route LINE events to the appropriate handler.
+ */
 async function dispatch(
   event: LineEvent,
   lineUserId: string,
@@ -112,100 +158,213 @@ async function dispatch(
     case "message": {
       if (!replyToken) return;
 
+      // Always authorize before processing commands or messages.
       const user = await deps.resolveUser(lineUserId);
+
       if (!user) {
-        await deps.reply(replyToken, messages.notApproved(lineUserId));
+        await deps.reply(
+          replyToken,
+          messages.notApproved(lineUserId),
+        );
         return;
       }
 
+      // Welcome new followers.
       if (event.type === "follow") {
-        await deps.reply(replyToken, messages.welcome);
-      } else if (event.message?.type === "text") {
+        await deps.reply(
+          replyToken,
+          messages.welcome,
+        );
+        return;
+      }
+
+      // Handle text messages.
+      if (event.message?.type === "text") {
         const messageId = event.message.id;
         const text = event.message.text?.trim();
-        if (!text || !messageId || text.length > 1000) {
-          await deps.reply(replyToken, "กรุณาส่งข้อความสั้น ๆ ไม่เกิน 1000 ตัวอักษร");
+
+        // Validate text before processing.
+        if (
+          !text ||
+          !messageId ||
+          text.length > 1000
+        ) {
+          await deps.reply(
+            replyToken,
+            "กรุณาส่งข้อความสั้น ๆ ไม่เกิน 1000 ตัวอักษร",
+          );
           return;
         }
-        await deps.enqueueText(user.id, lineUserId, messageId, text);
-        await deps.reply(replyToken, "💜 รับรายการแล้ว กำลังรอประมวลผล AI");
-      } else {
-        // Images (receipts) arrive in Phase 5; stickers, audio, etc. stay unsupported.
-        await deps.reply(replyToken, messages.unsupported);
+
+        /**
+         * STEP 1: Check Rich Menu commands.
+         *
+         * Commands are handled immediately without Gemini.
+         */
+        const commandReply = handleLineCommand(text);
+
+        if (commandReply !== null) {
+          await deps.reply(
+            replyToken,
+            commandReply,
+          );
+          return;
+        }
+
+        /**
+         * STEP 2: Queue ordinary financial messages.
+         *
+         * Existing transaction processing remains unchanged.
+         */
+        await deps.enqueueText(
+          user.id,
+          lineUserId,
+          messageId,
+          text,
+        );
+
+        await deps.reply(
+          replyToken,
+          "💜 รับรายการแล้ว กำลังรอประมวลผล AI",
+        );
+
+        return;
       }
+
+      // Unsupported message types.
+      await deps.reply(
+        replyToken,
+        messages.unsupported,
+      );
       return;
     }
 
     case "postback": {
       if (!replyToken) return;
 
-      // Verify that this LINE user is approved and active.
+      // Verify the sender before allowing any database mutation.
       const user = await deps.resolveUser(lineUserId);
 
       if (!user) {
-        await deps.reply(replyToken, messages.notApproved(lineUserId));
-        return;
-      }
-
-      const postback = event.postback?.data
-        ? parseTransactionPostback(event.postback.data)
-        : null;
-
-      if (!postback) {
-        await deps.reply(replyToken, "คำสั่งไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง");
-        return;
-      }
-
-      if (postback.action === "edit") {
-        const started = await deps.startEdit(user.id, postback.proposal);
         await deps.reply(
           replyToken,
-          started ? messages.editPrompt : messages.editUnavailable,
+          messages.notApproved(lineUserId),
         );
         return;
       }
 
-      if (postback.action === "confirm") {
-        const result = await deps.confirmProposal(user.id, postback.proposal);
+      const postback = event.postback?.data
+        ? parseTransactionPostback(
+            event.postback.data,
+          )
+        : null;
 
-        const responses = {
-          confirmed: "✅ บันทึกรายการเรียบร้อยแล้ว!",
-          already_confirmed: "ℹ️ รายการนี้ถูกบันทึกไปแล้ว",
-          expired: "⌛ รายการหมดอายุแล้ว กรุณาส่งข้อความใหม่",
-          not_confirmable: "⚠️ รายการนี้ไม่สามารถยืนยันได้",
-          not_found: "⚠️ ไม่พบรายการนี้",
-        };
-
-        await deps.reply(replyToken, responses[result]);
+      if (!postback) {
+        await deps.reply(
+          replyToken,
+          "คำสั่งไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง",
+        );
         return;
       }
 
-      if (postback.action === "cancel") {
-        const result = await deps.cancelProposal(user.id, postback.proposal);
+      /**
+       * Edit transaction proposal.
+       */
+      if (postback.action === "edit") {
+        const started = await deps.startEdit(
+          user.id,
+          postback.proposal,
+        );
+
+        await deps.reply(
+          replyToken,
+          started
+            ? messages.editPrompt
+            : messages.editUnavailable,
+        );
+
+        return;
+      }
+
+      /**
+       * Confirm transaction proposal.
+       */
+      if (postback.action === "confirm") {
+        const result = await deps.confirmProposal(
+          user.id,
+          postback.proposal,
+        );
 
         const responses = {
-          cancelled: "❌ ยกเลิกรายการเรียบร้อยแล้ว",
-          already_cancelled: "ℹ️ รายการนี้ถูกยกเลิกไปแล้ว",
-          expired: "⌛ รายการหมดอายุแล้ว",
-          not_cancelable: "⚠️ ไม่สามารถยกเลิกรายการนี้ได้",
-          not_found: "⚠️ ไม่พบรายการนี้",
+          confirmed:
+            "✅ บันทึกรายการเรียบร้อยแล้ว!",
+          already_confirmed:
+            "ℹ️ รายการนี้ถูกบันทึกไปแล้ว",
+          expired:
+            "⌛ รายการหมดอายุแล้ว กรุณาส่งข้อความใหม่",
+          not_confirmable:
+            "⚠️ รายการนี้ไม่สามารถยืนยันได้",
+          not_found:
+            "⚠️ ไม่พบรายการนี้",
         };
 
-        await deps.reply(replyToken, responses[result]);
+        await deps.reply(
+          replyToken,
+          responses[result],
+        );
+
+        return;
+      }
+
+      /**
+       * Cancel transaction proposal.
+       */
+      if (postback.action === "cancel") {
+        const result = await deps.cancelProposal(
+          user.id,
+          postback.proposal,
+        );
+
+        const responses = {
+          cancelled:
+            "❌ ยกเลิกรายการเรียบร้อยแล้ว",
+          already_cancelled:
+            "ℹ️ รายการนี้ถูกยกเลิกไปแล้ว",
+          expired:
+            "⌛ รายการหมดอายุแล้ว",
+          not_cancelable:
+            "⚠️ ไม่สามารถยกเลิกรายการนี้ได้",
+          not_found:
+            "⚠️ ไม่พบรายการนี้",
+        };
+
+        await deps.reply(
+          replyToken,
+          responses[result],
+        );
+
         return;
       }
 
       return;
     }
 
-    // Postbacks (Confirm / Edit / Cancel buttons) arrive in Phase 3.
-    // "unfollow" (user blocked the bot) has no reply token and needs no action.
+    // Unfollow and unsupported event types require no reply.
     default:
       return;
   }
 }
 
+/**
+ * Convert errors to safe operational codes.
+ * Never expose message contents, credentials, or raw errors.
+ */
 function errorCodeFor(error: unknown): string {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? `LINE_API_${status}` : "INTERNAL_ERROR";
+  const status = (
+    error as { status?: unknown } | null
+  )?.status;
+
+  return typeof status === "number"
+    ? `LINE_API_${status}`
+    : "INTERNAL_ERROR";
 }
