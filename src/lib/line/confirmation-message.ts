@@ -18,8 +18,7 @@ export function buildConfirmationMessage(
     maximumFractionDigits: 2,
   }).format(input.amount);
 
-  const label =
-    input.type === "expense" ? "รายจ่าย" : "รายรับ";
+  const label = input.type === "expense" ? "รายจ่าย" : "รายรับ";
 
   const text = [
     "💜 ตรวจสอบรายการของคุณ",
@@ -30,7 +29,9 @@ export function buildConfirmationMessage(
     `📅 ${input.transactionDate}`,
     "",
     "ยืนยันรายการ?",
-  ].join("\n").slice(0, 160);
+  ]
+    .join("\n")
+    .slice(0, 160);
 
   return {
     type: "template",

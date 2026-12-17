@@ -1,8 +1,12 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { handleLineEvents } from "@/features/line/service";
+import { runWorkers } from "@/features/workers/run-workers";
 import { getLineEnv } from "@/lib/env";
 import { parseLineEvents, webhookBodySchema } from "@/lib/line/events";
 import { verifyLineSignature } from "@/lib/line/signature";
+
+// Allow the work scheduled with after() enough time to finish.
+export const maxDuration = 60;
 
 // Response shape follows context.md section 10.6: { data, error }.
 function fail(status: number, code: string, message: string) {
@@ -58,6 +62,20 @@ export async function POST(request: NextRequest) {
   const summary = await handleLineEvents(events);
 
   console.log("LINE webhook handled", { ...summary, invalid: invalidCount });
+
+  // Runs after the response is sent, so LINE still gets a quick answer.
+  if (summary.processed > 0) {
+    after(async () => {
+      try {
+        await runWorkers();
+      } catch (error) {
+        console.error(
+          "Background worker failed",
+          error instanceof Error ? error.message : "unknown error",
+        );
+      }
+    });
+  }
 
   // If something failed, answer 500 so LINE can redeliver (when redelivery is
   // enabled). Events that already succeeded are skipped on redelivery thanks

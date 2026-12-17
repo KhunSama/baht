@@ -5,9 +5,7 @@ const postbackSchema = z.object({
   proposal: z.uuid(),
 });
 
-export type TransactionPostback = z.infer<
-  typeof postbackSchema
->;
+export type TransactionPostback = z.infer<typeof postbackSchema>;
 
 export function parseTransactionPostback(
   raw: string,

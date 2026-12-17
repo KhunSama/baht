@@ -1,10 +1,20 @@
-
 import "server-only";
 
-import { claimAiJob, completeAiJob, failAiJob, finalizeAiProposal } from "./jobs";
+import {
+  claimAiJob,
+  completeAiJob,
+  failAiJob,
+  finalizeAiProposal,
+  type AiJob,
+} from "./jobs";
 import { processTransaction } from "./process-transaction";
-import { createTransactionProposal } from
-  "@/features/transactions/proposals";
+import {
+  cancelTransactionProposal,
+  createTransactionProposal,
+  getTransactionProposal,
+} from "@/features/transactions/proposals";
+import { messages } from "@/features/line/messages";
+import { pushMessages } from "@/lib/line/client";
 
 export type WorkerResult =
   | { status: "no_jobs" }
@@ -14,6 +24,37 @@ export type WorkerResult =
   | { status: "retry_scheduled" }
   | { status: "failed" }
   | { status: "lease_expired" };
+
+/** The job id is the retry key, so LINE accepts the notice only once. */
+function notify(job: AiJob, text: string): Promise<void> {
+  return pushMessages(job.line_user_id, [{ type: "text", text }], job.id);
+}
+
+/**
+ * For an edit: cancel the old proposal and give the model both texts.
+ * Returns null if the old proposal can no longer be changed.
+ */
+async function buildInput(job: AiJob): Promise<string | null> {
+  if (!job.edit_proposal_id) return job.message_text;
+
+  const old = await getTransactionProposal(job.user_id, job.edit_proposal_id);
+  if (!old) return null;
+
+  // "already_cancelled" means an earlier attempt of this job cancelled it.
+  const outcome = await cancelTransactionProposal(job.user_id, old.id);
+  if (outcome !== "cancelled" && outcome !== "already_cancelled") return null;
+
+  return [
+    "Correct this transaction. Keep every field the correction does not mention.",
+    `Original: ${JSON.stringify({
+      type: old.type,
+      amount: old.amount,
+      description: old.description,
+      date: old.transaction_date,
+    })}`,
+    `Correction: ${job.message_text}`,
+  ].join("\n");
+}
 
 export async function processNextAiJob(): Promise<WorkerResult> {
   const job = await claimAiJob();
@@ -27,17 +68,23 @@ export async function processNextAiJob(): Promise<WorkerResult> {
   }
 
   try {
+    const input = await buildInput(job);
+
+    if (input === null) {
+      await notify(job, messages.editUnavailable);
+      const completed = await completeAiJob(job.id, job.lease_token, null);
+      return { status: completed ? "not_transaction" : "lease_expired" };
+    }
+
     const result = await processTransaction(
       job.user_id,
-      job.message_text,
+      input,
+      new Date(job.created_at),
     );
 
     if (result.status === "not_transaction") {
-      const completed = await completeAiJob(
-        job.id,
-        job.lease_token,
-        null,
-      );
+      await notify(job, messages.notTransaction);
+      const completed = await completeAiJob(job.id, job.lease_token, null);
 
       return {
         status: completed ? "not_transaction" : "lease_expired",
@@ -45,17 +92,11 @@ export async function processNextAiJob(): Promise<WorkerResult> {
     }
 
     if (result.status === "needs_clarification") {
-      // The clarification workflow will be added later.
-      const completed = await completeAiJob(
-        job.id,
-        job.lease_token,
-        null,
-      );
+      await notify(job, messages.needsClarification);
+      const completed = await completeAiJob(job.id, job.lease_token, null);
 
       return {
-        status: completed
-          ? "needs_clarification"
-          : "lease_expired",
+        status: completed ? "needs_clarification" : "lease_expired",
       };
     }
 
@@ -90,23 +131,20 @@ export async function processNextAiJob(): Promise<WorkerResult> {
     // Do not log message contents, API keys, or raw Gemini errors.
     const status = (error as { status?: unknown })?.status;
 
-    const code =
-      status === 429
-        ? "GEMINI_RATE_LIMIT"
-        : "AI_PROCESSING_ERROR";
+    const code = status === 429 ? "GEMINI_RATE_LIMIT" : "AI_PROCESSING_ERROR";
 
-    const delay =
-      status === 429 ? 300 : 60;
+    const delay = status === 429 ? 300 : 60;
 
-    const updated = await failAiJob(
-      job.id,
-      job.lease_token,
-      code,
-      delay,
-    );
+    const updated = await failAiJob(job.id, job.lease_token, code, delay);
 
-    return {
-      status: updated ? "retry_scheduled" : "lease_expired",
-    };
+    if (!updated) return { status: "lease_expired" };
+
+    // Last attempt: tell the user, but never let this hide the job result.
+    if (job.attempts >= job.max_attempts) {
+      await notify(job, messages.processingFailed).catch(() => undefined);
+      return { status: "failed" };
+    }
+
+    return { status: "retry_scheduled" };
   }
 }

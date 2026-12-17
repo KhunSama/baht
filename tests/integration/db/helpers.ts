@@ -46,9 +46,7 @@ export async function createMigratedDb(): Promise<PGlite> {
 
     // Apply migrations in filename order.
     for (const file of migrationFiles()) {
-      await db.exec(
-        readFileSync(join(MIGRATIONS_DIR, file), "utf8"),
-      );
+      await db.exec(readFileSync(join(MIGRATIONS_DIR, file), "utf8"));
     }
 
     return db;
@@ -58,7 +56,6 @@ export async function createMigratedDb(): Promise<PGlite> {
     throw error;
   }
 }
-
 
 export async function insertUser(db: PGlite, lineUserId: string) {
   const { rows } = await db.query<{ id: string }>(

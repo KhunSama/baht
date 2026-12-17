@@ -42,7 +42,6 @@ export async function replyText(
   if (!response.ok) throw new LineApiError(response.status);
 }
 
-
 const PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push";
 
 type LinePostbackAction = {
@@ -126,10 +125,12 @@ export async function pushMessages(
   // 200: LINE accepted the request.
   // 409: LINE has already accepted a request with this retry key.
   if (response.ok) return;
-  if (response.status === 409 && response.headers.has("x-line-accepted-request-id")) {
+  if (
+    response.status === 409 &&
+    response.headers.has("x-line-accepted-request-id")
+  ) {
     return;
   }
 
   throw new LineApiError(response.status);
 }
-

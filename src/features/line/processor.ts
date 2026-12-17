@@ -31,29 +31,37 @@ export type ProcessorDeps = {
   /** Returns the internal user if the LINE account is approved, else null. */
   resolveUser(lineUserId: string): Promise<{ id: string } | null>;
   reply(replyToken: string, text: string): Promise<void>;
-  enqueueText(userId: string, lineUserId: string, messageId: string, text: string): Promise<void>;
+  enqueueText(
+    userId: string,
+    lineUserId: string,
+    messageId: string,
+    text: string,
+  ): Promise<void>;
 
   confirmProposal(
-  userId: string,
-  proposalId: string,
-): Promise<
-  | "confirmed"
-  | "already_confirmed"
-  | "expired"
-  | "not_confirmable"
-  | "not_found"
->;
+    userId: string,
+    proposalId: string,
+  ): Promise<
+    | "confirmed"
+    | "already_confirmed"
+    | "expired"
+    | "not_confirmable"
+    | "not_found"
+  >;
 
-cancelProposal(
-  userId: string,
-  proposalId: string,
-): Promise<
-  | "cancelled"
-  | "already_cancelled"
-  | "expired"
-  | "not_cancelable"
-  | "not_found"
->;
+  /** Remember which proposal the next message corrects. False if not editable. */
+  startEdit(userId: string, proposalId: string): Promise<boolean>;
+
+  cancelProposal(
+    userId: string,
+    proposalId: string,
+  ): Promise<
+    | "cancelled"
+    | "already_cancelled"
+    | "expired"
+    | "not_cancelable"
+    | "not_found"
+  >;
 };
 
 export type EventResult = "processed" | "duplicate" | "ignored" | "failed";
@@ -135,10 +143,7 @@ async function dispatch(
       const user = await deps.resolveUser(lineUserId);
 
       if (!user) {
-        await deps.reply(
-          replyToken,
-          messages.notApproved(lineUserId),
-        );
+        await deps.reply(replyToken, messages.notApproved(lineUserId));
         return;
       }
 
@@ -147,26 +152,21 @@ async function dispatch(
         : null;
 
       if (!postback) {
-        await deps.reply(
-          replyToken,
-          "คำสั่งไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง",
-        );
+        await deps.reply(replyToken, "คำสั่งไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง");
         return;
       }
 
       if (postback.action === "edit") {
+        const started = await deps.startEdit(user.id, postback.proposal);
         await deps.reply(
           replyToken,
-          "✏️ ระบบแก้ไขรายการกำลังพัฒนา กรุณายกเลิกรายการและส่งข้อความใหม่ก่อนนะครับ",
+          started ? messages.editPrompt : messages.editUnavailable,
         );
         return;
       }
 
       if (postback.action === "confirm") {
-        const result = await deps.confirmProposal(
-          user.id,
-          postback.proposal,
-        );
+        const result = await deps.confirmProposal(user.id, postback.proposal);
 
         const responses = {
           confirmed: "✅ บันทึกรายการเรียบร้อยแล้ว!",
@@ -181,10 +181,7 @@ async function dispatch(
       }
 
       if (postback.action === "cancel") {
-        const result = await deps.cancelProposal(
-          user.id,
-          postback.proposal,
-        );
+        const result = await deps.cancelProposal(user.id, postback.proposal);
 
         const responses = {
           cancelled: "❌ ยกเลิกรายการเรียบร้อยแล้ว",

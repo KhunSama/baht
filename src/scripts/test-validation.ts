@@ -1,4 +1,3 @@
-
 import { validateTransaction } from "../features/ai/validate-transaction";
 
 const categories = [
@@ -21,7 +20,7 @@ const samples = [
     currency: "THB" as const,
     description: "ซื้อกาแฟ",
     category: "Food & Beverage",
-    date_text: "เมื่อวาน",
+    date: "2026-12-15",
     needs_clarification: false,
   },
   {
@@ -30,7 +29,7 @@ const samples = [
     currency: "THB" as const,
     description: "ได้เงินเดือน",
     category: "Salary",
-    date_text: "",
+    date: "2026-12-16",
     needs_clarification: false,
   },
   {
@@ -39,7 +38,7 @@ const samples = [
     currency: "THB" as const,
     description: "ซื้อของไป",
     category: "Shopping",
-    date_text: "",
+    date: "2026-12-16",
     needs_clarification: true,
   },
 ];
@@ -47,11 +46,7 @@ const samples = [
 for (const sample of samples) {
   console.log(
     JSON.stringify(
-      validateTransaction(
-        sample,
-        categories,
-        new Date("2026-12-16T06:00:00Z"),
-      ),
+      validateTransaction(sample, categories, new Date("2026-12-16T06:00:00Z")),
       null,
       2,
     ),

@@ -35,7 +35,7 @@ describe("schema", () => {
         where n.nspname = 'public' and c.relkind = 'r'
         order by c.relname`,
     );
-    
+
     expect(rows.map((r) => r.relname)).toEqual([
       "ai_insights",
       "ai_jobs",

@@ -33,6 +33,8 @@ const tables = [
   "receipts",
   "ai_insights",
   "webhook_events",
+  "ai_jobs",
+  "line_deliveries",
 ];
 
 let failed = false;

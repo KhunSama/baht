@@ -14,6 +14,7 @@ import {
 import {
   confirmTransactionProposal,
   cancelTransactionProposal,
+  startProposalEdit,
 } from "@/features/transactions/proposals";
 
 const claimRowSchema = z.object({
@@ -77,15 +78,14 @@ function createDeps(): ProcessorDeps {
     enqueueText: (userId, lineUserId, lineMessageId, messageText) =>
       enqueueAiJob({ userId, lineUserId, lineMessageId, messageText }),
     confirmProposal: async (userId, proposalId) => {
-      const result = await confirmTransactionProposal(
-        userId,
-        proposalId,
-      );
+      const result = await confirmTransactionProposal(userId, proposalId);
       return result.outcome;
     },
 
-  cancelProposal: (userId, proposalId) => cancelTransactionProposal(userId, proposalId),
-  reply: (replyToken, text) => replyText(replyToken, text),
+    cancelProposal: (userId, proposalId) =>
+      cancelTransactionProposal(userId, proposalId),
+    startEdit: (userId, proposalId) => startProposalEdit(userId, proposalId),
+    reply: (replyToken, text) => replyText(replyToken, text),
   };
 }
 

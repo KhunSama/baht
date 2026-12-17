@@ -13,9 +13,7 @@ export async function categorizeTransaction(
   type: "income" | "expense",
   categories: Category[],
 ): Promise<string | null> {
-  const allowed = categories.filter(
-    (category) => category.type === type,
-  );
+  const allowed = categories.filter((category) => category.type === type);
 
   if (allowed.length === 0) {
     return null;
@@ -31,7 +29,11 @@ export async function categorizeTransaction(
     throw new Error("GEMINI_API_KEY is missing");
   }
 
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({
+    apiKey,
+    // Stay well inside the job lease and the function time limit.
+    httpOptions: { timeout: 20_000 },
+  });
 
   const response = await ai.models.generateContent({
     model: "gemini-3.5-flash-lite",
@@ -74,9 +76,7 @@ export async function categorizeTransaction(
     throw new Error("Empty Gemini response");
   }
 
-  const parsed = selectionSchema.parse(
-    JSON.parse(response.text),
-  );
+  const parsed = selectionSchema.parse(JSON.parse(response.text));
 
   if (parsed.categoryId === null) {
     return null;

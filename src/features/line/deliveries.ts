@@ -1,4 +1,3 @@
-
 import "server-only";
 
 import { z } from "zod";
@@ -11,12 +10,7 @@ const deliverySchema = z.object({
   proposal_id: uuid,
   user_id: uuid,
   retry_key: uuid,
-  status: z.enum([
-    "pending",
-    "sending",
-    "sent",
-    "failed",
-  ]),
+  status: z.enum(["pending", "sending", "sent", "failed"]),
   attempts: z.number().int(),
   max_attempts: z.number().int(),
   lease_token: uuid.nullable(),
@@ -25,10 +19,8 @@ const deliverySchema = z.object({
 
 export type LineDelivery = z.infer<typeof deliverySchema>;
 
-export async function claimLineDelivery():
-  Promise<LineDelivery | null> {
-  const { data, error } = await getSupabaseAdmin()
-    .rpc("claim_line_delivery");
+export async function claimLineDelivery(): Promise<LineDelivery | null> {
+  const { data, error } = await getSupabaseAdmin().rpc("claim_line_delivery");
 
   if (error) {
     console.error("claimLineDelivery failed", error.code);
@@ -47,11 +39,13 @@ export async function completeLineDelivery(
   uuid.parse(deliveryId);
   uuid.parse(leaseToken);
 
-  const { data, error } = await getSupabaseAdmin()
-    .rpc("complete_line_delivery", {
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "complete_line_delivery",
+    {
       p_delivery_id: deliveryId,
       p_lease_token: leaseToken,
-    });
+    },
+  );
 
   if (error) {
     console.error("completeLineDelivery failed", error.code);
@@ -74,19 +68,14 @@ export async function failLineDelivery(
     .regex(/^[A-Z0-9_]{1,40}$/)
     .parse(errorCode);
 
-  z.number()
-    .int()
-    .min(0)
-    .max(3600)
-    .parse(retryDelaySeconds);
+  z.number().int().min(0).max(3600).parse(retryDelaySeconds);
 
-  const { data, error } = await getSupabaseAdmin()
-    .rpc("fail_line_delivery", {
-      p_delivery_id: deliveryId,
-      p_lease_token: leaseToken,
-      p_error_code: errorCode,
-      p_retry_delay_seconds: retryDelaySeconds,
-    });
+  const { data, error } = await getSupabaseAdmin().rpc("fail_line_delivery", {
+    p_delivery_id: deliveryId,
+    p_lease_token: leaseToken,
+    p_error_code: errorCode,
+    p_retry_delay_seconds: retryDelaySeconds,
+  });
 
   if (error) {
     console.error("failLineDelivery failed", error.code);

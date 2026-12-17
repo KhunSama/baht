@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { processNextAiJob } from "@/features/ai/worker";
 import { processNextLineDelivery } from "@/features/line/delivery-worker";
+import { runWorkers } from "@/features/workers/run-workers";
 
 function isAuthorized(request: NextRequest): boolean {
   const secret = process.env.AI_WORKER_SECRET;
@@ -18,30 +19,24 @@ function isAuthorized(request: NextRequest): boolean {
 
   const provided = header.slice(7);
 
-  const expectedHash = createHash("sha256")
-    .update(secret)
-    .digest();
+  const expectedHash = createHash("sha256").update(secret).digest();
 
-  const providedHash = createHash("sha256")
-    .update(provided)
-    .digest();
+  const providedHash = createHash("sha256").update(provided).digest();
 
   return timingSafeEqual(expectedHash, providedHash);
 }
 
+export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   if (!isAuthorized(request)) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401 },
-    );
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   // Explicitly opt in to processing a queued job.
   // An ordinary authentication check must not trigger AI calls.
   const mode = request.headers.get("x-baht-worker-mode");
-  if (mode !== "process-one" && mode !== "deliver-one") {
+  if (mode !== "process-one" && mode !== "deliver-one" && mode !== "run-all") {
     return NextResponse.json({
       ok: true,
       status: "worker_authenticated",
@@ -57,14 +52,15 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = mode === "deliver-one"
-    ? await processNextLineDelivery()
-    : await processNextAiJob();
+  const result =
+    mode === "run-all"
+      ? await runWorkers()
+      : mode === "deliver-one"
+        ? await processNextLineDelivery()
+        : await processNextAiJob();
 
   return NextResponse.json({
     ok: true,
     ...result,
   });
 }
-
-

@@ -27,36 +27,36 @@ const proposalSchema = z.object({
   expires_at: z.string(),
 });
 
-export type TransactionProposal = z.infer<
-  typeof proposalSchema
->;
+export type TransactionProposal = z.infer<typeof proposalSchema>;
 
 const createProposalSchema = z.object({
   userId: uuid,
   lineMessageId: z.string().min(1),
   type: z.enum(["income", "expense"]),
   amount: z
-  .number()
-  .finite()
-  .positive()
-  .refine(
-    (value) =>
-      value <= 999_999_999_999.99 &&
-      Number.isInteger(Math.round(value * 100)) &&
-      Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
-    "Amount must be positive, within NUMERIC(14,2), and have at most 2 decimal places",
-  ),
+    .number()
+    .finite()
+    .positive()
+    .refine(
+      (value) =>
+        value <= 999_999_999_999.99 &&
+        Number.isInteger(Math.round(value * 100)) &&
+        Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
+      "Amount must be positive, within NUMERIC(14,2), and have at most 2 decimal places",
+    ),
   description: z.string().trim().min(1).max(200),
   categoryId: uuid.nullable(),
   transactionDate: z.iso.date(),
 });
 
-const proposalSelect = "id, user_id, status, type, amount, currency, description, category_id, transaction_date, expires_at";
+const proposalSelect =
+  "id, user_id, status, type, amount, currency, description, category_id, transaction_date, expires_at";
 
 export async function createTransactionProposal(
   input: z.input<typeof createProposalSchema>,
 ): Promise<TransactionProposal> {
-  const proposalSelect = "id, user_id, status, type, amount, currency, description, category_id, transaction_date, expires_at";
+  const proposalSelect =
+    "id, user_id, status, type, amount, currency, description, category_id, transaction_date, expires_at";
   const data = createProposalSchema.parse(input);
 
   // Verify category authorization using trusted database records.
@@ -67,8 +67,7 @@ export async function createTransactionProposal(
       (category) =>
         category.id === data.categoryId &&
         category.type === data.type &&
-        (category.user_id === null ||
-          category.user_id === data.userId),
+        (category.user_id === null || category.user_id === data.userId),
     );
 
     if (!allowed) {
@@ -78,9 +77,7 @@ export async function createTransactionProposal(
     }
   }
 
-  const expiresAt = new Date(
-    Date.now() + 15 * 60 * 1000,
-  ).toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 
   const { data: row, error } = await getSupabaseAdmin()
     .from("transaction_proposals")
@@ -104,23 +101,20 @@ export async function createTransactionProposal(
 
   if (error?.code === "23505") {
     // A duplicate LINE message may already have a proposal.
-    const { data: existing, error: lookupError } =
-      await getSupabaseAdmin()
-        .from("transaction_proposals")
-        .select(proposalSelect)
-        .eq("user_id", data.userId)
-        .eq("line_message_id", data.lineMessageId)
-        .maybeSingle();
-  
+    const { data: existing, error: lookupError } = await getSupabaseAdmin()
+      .from("transaction_proposals")
+      .select(proposalSelect)
+      .eq("user_id", data.userId)
+      .eq("line_message_id", data.lineMessageId)
+      .maybeSingle();
+
     if (lookupError || !existing) {
-      throw new Error(
-        "Could not retrieve existing transaction proposal.",
-      );
+      throw new Error("Could not retrieve existing transaction proposal.");
     }
-  
+
     return proposalSchema.parse(existing);
   }
-  
+
   if (error) {
     console.error("createTransactionProposal failed", error.code);
     throw new Error("Could not create transaction proposal.");
@@ -140,10 +134,7 @@ const confirmationSchema = z.object({
   new_transaction_id: uuid.nullable(),
 });
 
-
-export type ConfirmationResult = z.infer<
-  typeof confirmationSchema
->;
+export type ConfirmationResult = z.infer<typeof confirmationSchema>;
 
 export async function confirmTransactionProposal(
   userId: string,
@@ -161,16 +152,11 @@ export async function confirmTransactionProposal(
   );
 
   if (error) {
-    console.error(
-      "confirmTransactionProposal failed",
-      error.code,
-    );
+    console.error("confirmTransactionProposal failed", error.code);
     throw new Error("Could not confirm transaction.");
   }
 
-  return confirmationSchema.parse(
-    Array.isArray(data) ? data[0] : data,
-  );
+  return confirmationSchema.parse(Array.isArray(data) ? data[0] : data);
 }
 
 export async function getTransactionProposal(
@@ -205,9 +191,7 @@ const cancelResultSchema = z.object({
   ]),
 });
 
-export type CancelResult = z.infer<
-  typeof cancelResultSchema
->["outcome"];
+export type CancelResult = z.infer<typeof cancelResultSchema>["outcome"];
 
 export async function cancelTransactionProposal(
   userId: string,
@@ -225,18 +209,38 @@ export async function cancelTransactionProposal(
   );
 
   if (error) {
-    console.error(
-      "cancelTransactionProposal failed",
-      error.code,
-    );
+    console.error("cancelTransactionProposal failed", error.code);
     throw new Error("Could not cancel transaction proposal.");
   }
 
-  const row = cancelResultSchema.parse(
-    Array.isArray(data) ? data[0] : data,
-  );
+  const row = cancelResultSchema.parse(Array.isArray(data) ? data[0] : data);
 
   return row.outcome;
 }
 
+/** True if the proposal belongs to the user and can still be changed. */
+export async function isProposalOpen(
+  userId: string,
+  proposalId: string,
+): Promise<boolean> {
+  const proposal = await getTransactionProposal(userId, proposalId);
+  return (
+    proposal?.status === "pending_confirmation" &&
+    Date.parse(proposal.expires_at) > Date.now()
+  );
+}
 
+/** Mark a proposal as the one the user's next message corrects. */
+export async function startProposalEdit(
+  userId: string,
+  proposalId: string,
+): Promise<boolean> {
+  if (!(await isProposalOpen(userId, proposalId))) return false;
+
+  const { error } = await getSupabaseAdmin()
+    .from("users")
+    .update({ editing_proposal_id: proposalId })
+    .eq("id", userId);
+  if (error) throw new Error(`startProposalEdit failed: ${error.code}`);
+  return true;
+}

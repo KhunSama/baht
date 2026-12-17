@@ -1,10 +1,7 @@
-
 import "server-only";
 
 import { listCategoriesForUser } from "@/features/categories/service";
-import {
-  validateTransaction,
-} from "@/features/ai/validate-transaction";
+import { validateTransaction } from "@/features/ai/validate-transaction";
 
 type ExtractedInput = Parameters<typeof validateTransaction>[0];
 

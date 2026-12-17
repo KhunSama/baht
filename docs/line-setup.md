@@ -58,3 +58,31 @@ Logs contain counts and safe error codes only, never message text or tokens.
 | Two different replies                 | LINE auto-reply / greeting messages are still on                               |
 | Approved but still told "invite-only" | ID not in `LINE_ALLOWED_USER_IDS`, a typo or space, or not redeployed          |
 | Error `claim_webhook_event` not found | Migration `20261216000001_webhook_idempotency.sql` was not applied to Supabase |
+
+## Background worker
+
+The webhook processes queued messages after it replies. A Supabase Cron job picks up anything left over (retries, timeouts). Run this once in the SQL Editor, with your own domain and `AI_WORKER_SECRET`. Do not commit the real values.
+
+```sql
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+
+select vault.create_secret('YOUR_AI_WORKER_SECRET', 'ai_worker_secret');
+
+select cron.schedule('baht-workers', '* * * * *', $$
+  select net.http_post(
+    url := 'https://YOUR-DOMAIN/api/internal/ai-worker',
+    headers := jsonb_build_object(
+      'Authorization', 'Bearer ' || (select decrypted_secret
+        from vault.decrypted_secrets where name = 'ai_worker_secret'),
+      'x-baht-worker-mode', 'run-all'
+    ),
+    timeout_milliseconds := 60000
+  );
+$$);
+
+select cron.schedule('baht-purge', '0 20 * * *', $$
+  select public.purge_old_ai_jobs();
+  select public.purge_old_webhook_events();
+$$);
+```

@@ -1,4 +1,3 @@
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -57,10 +56,7 @@ const proposal = {
   expires_at: "2026-12-16T12:00:00.000Z",
 };
 
-function mockInsertResult(
-  row: unknown,
-  error: unknown = null,
-) {
+function mockInsertResult(row: unknown, error: unknown = null) {
   const single = vi.fn().mockResolvedValue({
     data: row,
     error,
@@ -105,29 +101,27 @@ describe("transaction proposal service", () => {
         amount,
       }),
     ).rejects.toThrow();
-  
+
     expect(mocks.from).not.toHaveBeenCalled();
   });
-  
-  it.each([
-    0.01,
-    85,
-    120.5,
-    999_999_999_999.99,
-  ])("accepts valid amount: %s", async (amount) => {
-    mockInsertResult({
-      ...proposal,
-      amount,
-    });
-  
-    const result = await createTransactionProposal({
-      ...input,
-      amount,
-    });
-  
-    expect(result.amount).toBe(amount);
-  });
-  
+
+  it.each([0.01, 85, 120.5, 999_999_999_999.99])(
+    "accepts valid amount: %s",
+    async (amount) => {
+      mockInsertResult({
+        ...proposal,
+        amount,
+      });
+
+      const result = await createTransactionProposal({
+        ...input,
+        amount,
+      });
+
+      expect(result.amount).toBe(amount);
+    },
+  );
+
   it("creates a pending proposal", async () => {
     const { insert } = mockInsertResult(proposal);
 
@@ -190,28 +184,24 @@ describe("transaction proposal service", () => {
 
   it("confirms a proposal through the database RPC", async () => {
     mocks.rpc.mockResolvedValue({
-      data: [{
-        outcome: "confirmed",
-        new_transaction_id: transactionId,
-      }],
+      data: [
+        {
+          outcome: "confirmed",
+          new_transaction_id: transactionId,
+        },
+      ],
       error: null,
     });
 
-    const result = await confirmTransactionProposal(
-      userId,
-      proposalId,
-    );
+    const result = await confirmTransactionProposal(userId, proposalId);
 
     expect(result.outcome).toBe("confirmed");
     expect(result.new_transaction_id).toBe(transactionId);
 
-    expect(mocks.rpc).toHaveBeenCalledWith(
-      "confirm_transaction_proposal",
-      {
-        p_user_id: userId,
-        p_proposal_id: proposalId,
-      },
-    );
+    expect(mocks.rpc).toHaveBeenCalledWith("confirm_transaction_proposal", {
+      p_user_id: userId,
+      p_proposal_id: proposalId,
+    });
   });
 
   it.each([
@@ -219,28 +209,22 @@ describe("transaction proposal service", () => {
     "expired",
     "not_confirmable",
     "not_found",
-  ] as const)(
-    "handles confirmation outcome: %s",
-    async (outcome) => {
-      mocks.rpc.mockResolvedValue({
-        data: [{
+  ] as const)("handles confirmation outcome: %s", async (outcome) => {
+    mocks.rpc.mockResolvedValue({
+      data: [
+        {
           outcome,
           new_transaction_id:
-            outcome === "already_confirmed"
-              ? transactionId
-              : null,
-        }],
-        error: null,
-      });
+            outcome === "already_confirmed" ? transactionId : null,
+        },
+      ],
+      error: null,
+    });
 
-      const result = await confirmTransactionProposal(
-        userId,
-        proposalId,
-      );
+    const result = await confirmTransactionProposal(userId, proposalId);
 
-      expect(result.outcome).toBe(outcome);
-    },
-  );
+    expect(result.outcome).toBe(outcome);
+  });
 
   it("rejects invalid proposal input", async () => {
     await expect(
@@ -253,16 +237,13 @@ describe("transaction proposal service", () => {
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
-  
   it("accepts a category owned by the user", async () => {
     mockInsertResult(proposal);
 
     const result = await createTransactionProposal(input);
 
     expect(result.category_id).toBe(categoryId);
-    expect(categoryMocks.listCategoriesForUser).toHaveBeenCalledWith(
-      userId,
-    );
+    expect(categoryMocks.listCategoriesForUser).toHaveBeenCalledWith(userId);
   });
 
   it("accepts a global default category", async () => {
@@ -300,9 +281,9 @@ describe("transaction proposal service", () => {
       },
     ]);
 
-    await expect(
-      createTransactionProposal(input),
-    ).rejects.toThrow("Category is not available");
+    await expect(createTransactionProposal(input)).rejects.toThrow(
+      "Category is not available",
+    );
 
     expect(mocks.from).not.toHaveBeenCalled();
   });
@@ -321,9 +302,9 @@ describe("transaction proposal service", () => {
       },
     ]);
 
-    await expect(
-      createTransactionProposal(input),
-    ).rejects.toThrow("Category is not available");
+    await expect(createTransactionProposal(input)).rejects.toThrow(
+      "Category is not available",
+    );
 
     expect(mocks.from).not.toHaveBeenCalled();
   });
@@ -331,9 +312,9 @@ describe("transaction proposal service", () => {
   it("rejects a category that does not exist", async () => {
     categoryMocks.listCategoriesForUser.mockResolvedValue([]);
 
-    await expect(
-      createTransactionProposal(input),
-    ).rejects.toThrow("Category is not available");
+    await expect(createTransactionProposal(input)).rejects.toThrow(
+      "Category is not available",
+    );
 
     expect(mocks.from).not.toHaveBeenCalled();
   });
@@ -344,30 +325,21 @@ describe("transaction proposal service", () => {
     "expired",
     "not_cancelable",
     "not_found",
-  ] as const)(
-    "handles cancellation outcome: %s",
-    async (outcome) => {
-      mocks.rpc.mockResolvedValue({
-        data: [{ outcome }],
-        error: null,
-      });
+  ] as const)("handles cancellation outcome: %s", async (outcome) => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ outcome }],
+      error: null,
+    });
 
-      const result = await cancelTransactionProposal(
-        userId,
-        proposalId,
-      );
+    const result = await cancelTransactionProposal(userId, proposalId);
 
-      expect(result).toBe(outcome);
+    expect(result).toBe(outcome);
 
-      expect(mocks.rpc).toHaveBeenCalledWith(
-        "cancel_transaction_proposal",
-        {
-          p_user_id: userId,
-          p_proposal_id: proposalId,
-        },
-      );
-    },
-  );
+    expect(mocks.rpc).toHaveBeenCalledWith("cancel_transaction_proposal", {
+      p_user_id: userId,
+      p_proposal_id: proposalId,
+    });
+  });
 
   it("rejects invalid cancellation IDs", async () => {
     await expect(

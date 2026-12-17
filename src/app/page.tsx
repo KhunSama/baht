@@ -14,7 +14,7 @@ export default function Home() {
         <p className="mt-2 text-muted">Your money, one message away.</p>
         <p className="mt-1 text-sm text-muted">เงินของคุณ แค่ส่งข้อความเดียว</p>
         <p className="mt-6 inline-flex items-center rounded-full bg-primary-soft px-3 py-1 text-xs font-medium text-primary">
-          Phase 0 · Foundation ready
+          Phase 3 · Chat tracking ready
         </p>
       </section>
     </main>

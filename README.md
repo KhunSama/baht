@@ -8,11 +8,11 @@ The full product and engineering specification lives in [`context.md`](./context
 
 ## Status
 
-**Phase 2: LINE webhook.** The Next.js app, theme, database, and a verified LINE webhook (signature check, duplicate-event protection, tester allowlist, basic reply) exist. Transaction extraction with AI comes in Phase 3 (see the roadmap in `context.md` §17).
+**Phase 3: text transactions.** A LINE message is read by Gemini, shown back for confirmation (Confirm / Edit / Cancel) and saved only after you confirm. The dashboard comes in Phase 4 (see `context.md` §17).
 
 ## Tech stack
 
-Next.js (App Router) · React · TypeScript · Tailwind CSS · Supabase PostgreSQL · LINE Messaging API + LIFF · OpenAI API · Zod · Vitest · Playwright · Vercel
+Next.js (App Router) · React · TypeScript · Tailwind CSS · Supabase PostgreSQL · LINE Messaging API + LIFF · Gemini API · Zod · Vitest · Playwright · Vercel
 
 ## Getting started
 

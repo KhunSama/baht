@@ -10,6 +10,13 @@ Baht uses **Supabase PostgreSQL**. The schema lives in `supabase/migrations/` an
 | `20261214000002_integrity_and_security.sql`  | Ownership triggers, atomic `confirm_transaction_proposal()`, Row Level Security, private `receipts` bucket |
 | `20261214000003_seed_default_categories.sql` | 10 expense + 6 income default categories (safe to re-run)                                                  |
 | `20261216000001_webhook_idempotency.sql`     | `claim_webhook_event()` (exactly-once event claiming) and `purge_old_webhook_events()` (retention)         |
+| `20261216000002_atomic_cancellation.sql`     | `cancel_transaction_proposal()`                                                                            |
+| `20261216000003_ai_jobs.sql`                 | `ai_jobs` queue and `claim_ai_job()`                                                                       |
+| `20261216000004_ai_job_lifecycle.sql`        | Job retries, completion and failure                                                                        |
+| `20261216000005_line_deliveries.sql`         | `line_deliveries` outbox                                                                                   |
+| `20261216000006_line_delivery_lifecycle.sql` | Delivery claim, completion and failure                                                                     |
+| `20261216000007_finalize_ai_delivery.sql`    | `finalize_ai_proposal()`                                                                                   |
+| `20261217000001_edit_and_privacy.sql`        | Edit state, text scrubbing, `purge_old_ai_jobs()`                                                          |
 
 Migrations run in filename order. Create new ones with a later timestamp prefix.
 
@@ -107,7 +114,7 @@ The default categories are inserted by a migration with a `WHERE NOT EXISTS` gua
 **Option A: SQL Editor (simplest)**
 
 1. Supabase Dashboard → **SQL Editor** → **New query**.
-2. Paste the contents of the three migration files, **one at a time, in order**, and click **Run** each time.
+2. Paste the contents of each migration file, **one at a time, in order**, and click **Run** each time.
 
 **Option B: Supabase CLI**
 

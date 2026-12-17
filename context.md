@@ -12,6 +12,9 @@
 
 ---
 
+> **Update, 17 December 2026:** AI extraction uses the **Gemini API**, not the
+> OpenAI API. Read every mention of OpenAI below as Gemini.
+
 ## 0. Instructions for the AI coding assistant
 
 You are acting as a senior full-stack engineer, software architect, and
