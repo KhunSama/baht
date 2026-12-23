@@ -235,12 +235,21 @@ export async function startProposalEdit(
   userId: string,
   proposalId: string,
 ): Promise<boolean> {
-  if (!(await isProposalOpen(userId, proposalId))) return false;
+  uuid.parse(userId);
+  uuid.parse(proposalId);
 
-  const { error } = await getSupabaseAdmin()
-    .from("users")
-    .update({ editing_proposal_id: proposalId })
-    .eq("id", userId);
-  if (error) throw new Error(`startProposalEdit failed: ${error.code}`);
-  return true;
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "start_transaction_proposal_edit",
+    {
+      p_user_id: userId,
+      p_proposal_id: proposalId,
+    },
+  );
+
+  if (error) {
+    console.error("startProposalEdit failed", error.code);
+    throw new Error("Could not start proposal editing.");
+  }
+
+  return z.boolean().parse(data);
 }
