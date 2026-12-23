@@ -25,7 +25,7 @@ afterAll(async () => {
 });
 
 describe("schema", () => {
-  it("creates all nine tables with row level security enabled", async () => {
+  it("creates all ten tables with row level security enabled", async () => {
     const { rows } = await db.query<{
       relname: string;
       relrowsecurity: boolean;
@@ -36,9 +36,11 @@ describe("schema", () => {
         order by c.relname`,
     );
 
+    
     expect(rows.map((r) => r.relname)).toEqual([
       "ai_insights",
       "ai_jobs",
+      "auth_rate_limits",
       "categories",
       "line_deliveries",
       "receipts",
@@ -47,6 +49,7 @@ describe("schema", () => {
       "users",
       "webhook_events",
     ]);
+
     expect(rows.every((r) => r.relrowsecurity)).toBe(true);
   });
 
