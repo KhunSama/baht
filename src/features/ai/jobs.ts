@@ -1,8 +1,8 @@
+
 import "server-only";
 
 import { z } from "zod";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
-import { isProposalOpen } from "@/features/transactions/proposals";
 
 const uuid = z.string().uuid();
 
@@ -12,7 +12,12 @@ const jobSchema = z.object({
   line_user_id: z.string(),
   line_message_id: z.string(),
   message_text: z.string(),
-  status: z.enum(["pending", "processing", "completed", "failed"]),
+  status: z.enum([
+    "pending",
+    "processing",
+    "completed",
+    "failed",
+  ]),
   attempts: z.number().int(),
   max_attempts: z.number().int(),
   lease_token: uuid.nullable(),
@@ -31,41 +36,47 @@ const enqueueSchema = z.object({
   messageText: z.string().trim().min(1).max(1000),
 });
 
+const enqueueResultSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("queued"),
+    job_id: uuid,
+  }),
+  z.object({
+    status: z.literal("duplicate"),
+  }),
+  z.object({
+    status: z.literal("quota_exceeded"),
+    retry_at: z.string().datetime({ offset: true }),
+  }),
+]);
+
+export type EnqueueResult =
+  | { status: "queued" }
+  | { status: "duplicate" }
+  | {
+      status: "quota_exceeded";
+      retryAt: string;
+    };
+
 /**
- * Queue one message for AI processing.
- * Must only be called after LINE signature and user authorization.
+ * Queue one LINE message while atomically reserving
+ * the user's daily message quota.
+ *
+ * Duplicate messages never consume quota twice.
  */
 export async function enqueueAiJob(
   input: z.input<typeof enqueueSchema>,
-): Promise<void> {
+): Promise<EnqueueResult> {
   const data = enqueueSchema.parse(input);
 
-  const supabase = getSupabaseAdmin();
-
-  // Did the user tap Edit just before sending this message?
-  const { data: user, error: userError } = await supabase
-    .from("users")
-    .select("editing_proposal_id")
-    .eq("id", data.userId)
-    .single();
-  if (userError) throw new Error("Could not queue AI job.");
-
-  const editing = uuid.nullable().parse(user.editing_proposal_id);
-  const editProposalId =
-    editing && (await isProposalOpen(data.userId, editing)) ? editing : null;
-
-  const { error } = await supabase.from("ai_jobs").upsert(
+  const { data: result, error } = await getSupabaseAdmin().rpc(
+    "enqueue_ai_job_with_quota",
     {
-      user_id: data.userId,
-      line_user_id: data.lineUserId,
-      line_message_id: data.lineMessageId,
-      message_text: data.messageText,
-      status: "pending",
-      edit_proposal_id: editProposalId,
-    },
-    {
-      onConflict: "user_id,line_message_id",
-      ignoreDuplicates: true,
+      p_user_id: data.userId,
+      p_line_user_id: data.lineUserId,
+      p_line_message_id: data.lineMessageId,
+      p_message_text: data.messageText,
+      p_message_limit: 50,
     },
   );
 
@@ -74,20 +85,27 @@ export async function enqueueAiJob(
     throw new Error("Could not queue AI job.");
   }
 
-  // The edit request is used up by this message.
-  if (editing) {
-    await supabase
-      .from("users")
-      .update({ editing_proposal_id: null })
-      .eq("id", data.userId);
+  const parsed = enqueueResultSchema.parse(result);
+
+  if (parsed.status === "quota_exceeded") {
+    return {
+      status: "quota_exceeded",
+      retryAt: parsed.retry_at,
+    };
   }
+
+  return {
+    status: parsed.status,
+  };
 }
 
 /**
  * Atomically claim the next available job.
  */
 export async function claimAiJob(): Promise<AiJob | null> {
-  const { data, error } = await getSupabaseAdmin().rpc("claim_ai_job");
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "claim_ai_job",
+  );
 
   if (error) {
     console.error("claimAiJob failed", error.code);
@@ -95,6 +113,7 @@ export async function claimAiJob(): Promise<AiJob | null> {
   }
 
   const row = Array.isArray(data) ? data[0] : data;
+
   return row ? jobSchema.parse(row) : null;
 }
 
@@ -108,13 +127,19 @@ export async function completeAiJob(
 ): Promise<boolean> {
   uuid.parse(jobId);
   uuid.parse(leaseToken);
-  if (proposalId !== null) uuid.parse(proposalId);
 
-  const { data, error } = await getSupabaseAdmin().rpc("complete_ai_job", {
-    p_job_id: jobId,
-    p_lease_token: leaseToken,
-    p_proposal_id: proposalId,
-  });
+  if (proposalId !== null) {
+    uuid.parse(proposalId);
+  }
+
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "complete_ai_job",
+    {
+      p_job_id: jobId,
+      p_lease_token: leaseToken,
+      p_proposal_id: proposalId,
+    },
+  );
 
   if (error) {
     console.error("completeAiJob failed", error.code);
@@ -136,17 +161,26 @@ export async function failAiJob(
 ): Promise<boolean> {
   uuid.parse(jobId);
   uuid.parse(leaseToken);
+
   z.string()
     .regex(/^[A-Z0-9_]{1,40}$/)
     .parse(errorCode);
-  z.number().int().min(0).max(3600).parse(retryDelaySeconds);
 
-  const { data, error } = await getSupabaseAdmin().rpc("fail_ai_job", {
-    p_job_id: jobId,
-    p_lease_token: leaseToken,
-    p_error_code: errorCode,
-    p_retry_delay_seconds: retryDelaySeconds,
-  });
+  z.number()
+    .int()
+    .min(0)
+    .max(3600)
+    .parse(retryDelaySeconds);
+
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "fail_ai_job",
+    {
+      p_job_id: jobId,
+      p_lease_token: leaseToken,
+      p_error_code: errorCode,
+      p_retry_delay_seconds: retryDelaySeconds,
+    },
+  );
 
   if (error) {
     console.error("failAiJob failed", error.code);
@@ -156,7 +190,9 @@ export async function failAiJob(
   return z.boolean().parse(data);
 }
 
-/** Commit job completion and notification intent in one database transaction. */
+/**
+ * Atomically complete a job and enqueue its notification.
+ */
 export async function finalizeAiProposal(
   jobId: string,
   leaseToken: string,
@@ -165,11 +201,49 @@ export async function finalizeAiProposal(
   uuid.parse(jobId);
   uuid.parse(leaseToken);
   uuid.parse(proposalId);
-  const { data, error } = await getSupabaseAdmin().rpc("finalize_ai_proposal", {
-    p_job_id: jobId,
-    p_lease_token: leaseToken,
-    p_proposal_id: proposalId,
-  });
-  if (error) throw new Error(`finalizeAiProposal failed: ${error.code}`);
+
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "finalize_ai_proposal",
+    {
+      p_job_id: jobId,
+      p_lease_token: leaseToken,
+      p_proposal_id: proposalId,
+    },
+  );
+
+  if (error) {
+    console.error("finalizeAiProposal failed", error.code);
+    throw new Error("Could not finalize AI proposal.");
+  }
+
+  return z.boolean().parse(data);
+}
+
+/**
+ * Defer an AI job until the next Bangkok quota reset.
+ *
+ * Does not consume a normal retry attempt.
+ * Only the worker holding the current lease can defer it.
+ */
+export async function deferAiJob(
+  jobId: string,
+  leaseToken: string,
+): Promise<boolean> {
+  uuid.parse(jobId);
+  uuid.parse(leaseToken);
+
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "defer_ai_job",
+    {
+      p_job_id: jobId,
+      p_lease_token: leaseToken,
+    },
+  );
+
+  if (error) {
+    console.error("deferAiJob failed", error.code);
+    throw new Error("Could not defer AI job.");
+  }
+
   return z.boolean().parse(data);
 }

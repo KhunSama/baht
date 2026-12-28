@@ -1,4 +1,6 @@
+
 import { createRequire } from "node:module";
+import { z } from "zod";
 
 const require = createRequire(import.meta.url);
 const { loadEnvConfig } = require("@next/env");
@@ -7,6 +9,17 @@ const { loadEnvConfig } = require("@next/env");
 loadEnvConfig(process.cwd());
 
 async function main() {
+  const userId = process.env.BAHT_TEST_USER_ID;
+
+  // Require a real Baht user UUID.
+  const parsedUserId = z.string().uuid().safeParse(userId);
+
+  if (!parsedUserId.success) {
+    throw new Error(
+      "BAHT_TEST_USER_ID must contain a valid Baht user UUID.",
+    );
+  }
+
   const { extractTransaction } =
     await import("../features/ai/extract-transaction");
 
@@ -22,7 +35,11 @@ async function main() {
     console.log("\nInput:", message);
 
     try {
-      const result = await extractTransaction(message);
+      const result = await extractTransaction(
+        parsedUserId.data,
+        message,
+      );
+
       console.log(JSON.stringify(result, null, 2));
     } catch (error) {
       console.error("Extraction failed:", error);
@@ -30,4 +47,7 @@ async function main() {
   }
 }
 
-main().catch(console.error);
+main().catch((error) => {
+  console.error("Test script failed:", error);
+  process.exitCode = 1;
+});

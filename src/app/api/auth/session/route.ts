@@ -9,7 +9,7 @@ export async function GET() {
   if (!session) {
     return NextResponse.json(
       { authenticated: false },
-      { status: 401 },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
     );
   }
 
@@ -23,7 +23,7 @@ export async function GET() {
   if (error) {
     return NextResponse.json(
       { error: "Session check unavailable" },
-      { status: 503 },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
 
@@ -40,11 +40,12 @@ export async function GET() {
   ) {
     return NextResponse.json(
       { authenticated: false },
-      { status: 401 },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
     );
   }
 
-  return NextResponse.json({
-    authenticated: true,
-  });
+  return NextResponse.json(
+    { authenticated: true },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }

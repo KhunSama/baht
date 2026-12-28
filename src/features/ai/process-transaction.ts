@@ -1,3 +1,4 @@
+
 import "server-only";
 
 import { extractTransaction } from "./extract-transaction";
@@ -10,32 +11,38 @@ export async function processTransaction(
   message: string,
   sentAt: Date = new Date(),
 ) {
-  // The caller must supply a trusted, authenticated user ID.
+  // The caller must supply a trusted authenticated user ID.
   // Never accept a user ID directly from the LINE message.
 
   // 1. Load categories available to the user.
   const categories = await listCategoriesForUser(userId);
 
   // 2. Extract transaction information.
-  const extracted = await extractTransaction(message, sentAt);
+  const extracted = await extractTransaction(
+    userId,
+    message,
+    sentAt,
+  );
 
   // 3. Ignore non-transaction messages.
   if (extracted.type === "unknown") {
-    return validateTransaction(extracted, []);
+    return validateTransaction(extracted, [], sentAt);
   }
 
   // 4. Ask Gemini to choose an authorized category.
   const categoryId = await categorizeTransaction(
+    userId,
     `${extracted.description} (category hint: ${extracted.category})`,
     extracted.type,
     categories,
   );
 
   // 5. Resolve the selected category from trusted data.
-  //    Fall back to "Other" so a transaction is not lost over its category.
+  // Fall back to "Other" so a transaction is not lost over its category.
   const sameType = categories.filter(
     (category) => category.type === extracted.type,
   );
+
   const selected =
     sameType.find((category) => category.id === categoryId) ??
     sameType.find((category) => category.name === "Other");

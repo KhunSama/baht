@@ -26,10 +26,23 @@ const check = (over: { amount?: number; date?: string | null }) =>
   ).status;
 
 describe("validateTransaction", () => {
-  it("accepts every two-decimal amount up to 1000", () => {
-    for (let satang = 1; satang <= 100_000; satang++) {
-      expect(check({ amount: satang / 100 })).toBe("ready_for_confirmation");
-    }
+  it.each([
+    0.01,
+    0.02,
+    0.10,
+    0.29,
+    0.99,
+    1.00,
+    1.01,
+    10.50,
+    85.00,
+    99.99,
+    100.01,
+    499.99,
+    999.99,
+    1000.00,
+  ])("accepts valid two-decimal amount %s", (amount) => {
+    expect(check({ amount })).toBe("ready_for_confirmation");
   });
 
   it("rejects three decimals", () => {

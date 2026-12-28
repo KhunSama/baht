@@ -75,8 +75,19 @@ function createDeps(): ProcessorDeps {
       return user.is_active ? { id: user.id } : null;
     },
 
-    enqueueText: (userId, lineUserId, lineMessageId, messageText) =>
-      enqueueAiJob({ userId, lineUserId, lineMessageId, messageText }),
+    enqueueText: async (
+      userId,
+      lineUserId,
+      lineMessageId,
+      messageText,
+    ) => {
+      return await enqueueAiJob({
+        userId,
+        lineUserId,
+        lineMessageId,
+        messageText,
+      });
+    },
     confirmProposal: async (userId, proposalId) => {
       const result = await confirmTransactionProposal(userId, proposalId);
       return result.outcome;

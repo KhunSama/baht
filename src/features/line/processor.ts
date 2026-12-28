@@ -5,24 +5,21 @@ import { handleLineCommand } from "./commands";
 import { messages } from "./messages";
 
 /**
- * Handles ONE verified LINE event.
- *
- * Database and LINE API operations are injected through deps,
- * allowing this processor to be unit-tested without network access.
- *
- * Supports:
- * - LINE user authorization
- * - Webhook event idempotency
- * - Rich Menu commands
- * - AI transaction queueing
- * - Transaction confirmation, editing, and cancellation
+ * Result of atomically enqueueing a LINE message.
  */
+export type EnqueueResult =
+  | { status: "queued" }
+  | { status: "duplicate" }
+  | {
+      status: "quota_exceeded";
+      retryAt: string;
+    };
+
 export type ClaimResult =
   | { outcome: "claimed"; eventRowId: string }
   | { outcome: "duplicate" };
 
 export type ProcessorDeps = {
-  /** Atomically claim an event so it is processed only once. */
   claimEvent(input: {
     webhookEventId: string | null;
     messageId: string | null;
@@ -30,7 +27,6 @@ export type ProcessorDeps = {
     lineUserId: string;
   }): Promise<ClaimResult>;
 
-  /** Record the final event status without sensitive information. */
   finishEvent(
     eventRowId: string,
     result: {
@@ -39,26 +35,22 @@ export type ProcessorDeps = {
     },
   ): Promise<void>;
 
-  /** Resolve an approved and active LINE user. */
   resolveUser(
     lineUserId: string,
   ): Promise<{ id: string } | null>;
 
-  /** Send a LINE reply. */
   reply(
     replyToken: string,
     text: string,
   ): Promise<void>;
 
-  /** Queue a financial message for Gemini processing. */
   enqueueText(
     userId: string,
     lineUserId: string,
     messageId: string,
     text: string,
-  ): Promise<void>;
+  ): Promise<EnqueueResult>;
 
-  /** Confirm a transaction proposal. */
   confirmProposal(
     userId: string,
     proposalId: string,
@@ -70,13 +62,11 @@ export type ProcessorDeps = {
     | "not_found"
   >;
 
-  /** Start editing an existing transaction proposal. */
   startEdit(
     userId: string,
     proposalId: string,
   ): Promise<boolean>;
 
-  /** Cancel a transaction proposal. */
   cancelProposal(
     userId: string,
     proposalId: string,
@@ -95,16 +85,12 @@ export type EventResult =
   | "ignored"
   | "failed";
 
-/**
- * Process one verified LINE webhook event.
- */
 export async function processEvent(
   event: LineEvent,
   deps: ProcessorDeps,
 ): Promise<EventResult> {
   const lineUserId = event.source?.userId;
 
-  // Only one-to-one LINE conversations are supported.
   if (
     event.source?.type !== "user" ||
     !lineUserId
@@ -144,8 +130,44 @@ export async function processEvent(
 }
 
 /**
- * Route LINE events to the appropriate handler.
+ * Format the next available quota time in Bangkok timezone.
  */
+function formatQuotaMessage(retryAt: string): string {
+  const resetDate = new Date(retryAt);
+
+  if (Number.isNaN(resetDate.getTime())) {
+    return "💜 วันนี้คุณใช้โควต้าการบันทึกรายการครบแล้วครับ กรุณาลองใหม่อีกครั้งในวันพรุ่งนี้";
+  }
+
+  const formattedTime = new Intl.DateTimeFormat(
+    "th-TH",
+    {
+      timeZone: "Asia/Bangkok",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    },
+  ).format(resetDate);
+
+  const formattedDate = new Intl.DateTimeFormat(
+    "th-TH",
+    {
+      timeZone: "Asia/Bangkok",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    },
+  ).format(resetDate);
+
+  return [
+    "💜 วันนี้คุณใช้โควต้าการบันทึกรายการครบแล้วครับ",
+    "",
+    `สามารถกลับมาใช้งานได้อีกครั้งวันที่ ${formattedDate} เวลา ${formattedTime} น.`,
+    "",
+    "ขอบคุณที่ใช้ Baht ครับ!",
+  ].join("\n");
+}
+
 async function dispatch(
   event: LineEvent,
   lineUserId: string,
@@ -158,7 +180,6 @@ async function dispatch(
     case "message": {
       if (!replyToken) return;
 
-      // Always authorize before processing commands or messages.
       const user = await deps.resolveUser(lineUserId);
 
       if (!user) {
@@ -169,7 +190,6 @@ async function dispatch(
         return;
       }
 
-      // Welcome new followers.
       if (event.type === "follow") {
         await deps.reply(
           replyToken,
@@ -178,12 +198,10 @@ async function dispatch(
         return;
       }
 
-      // Handle text messages.
       if (event.message?.type === "text") {
         const messageId = event.message.id;
         const text = event.message.text?.trim();
 
-        // Validate text before processing.
         if (
           !text ||
           !messageId ||
@@ -196,11 +214,7 @@ async function dispatch(
           return;
         }
 
-        /**
-         * STEP 1: Check Rich Menu commands.
-         *
-         * Commands are handled immediately without Gemini.
-         */
+        // Rich Menu commands bypass Gemini.
         const commandReply = handleLineCommand(text);
 
         if (commandReply !== null) {
@@ -211,17 +225,29 @@ async function dispatch(
           return;
         }
 
-        /**
-         * STEP 2: Queue ordinary financial messages.
-         *
-         * Existing transaction processing remains unchanged.
-         */
-        await deps.enqueueText(
+        // Reserve quota and enqueue atomically.
+        const result = await deps.enqueueText(
           user.id,
           lineUserId,
           messageId,
           text,
         );
+
+        if (result.status === "duplicate") {
+          await deps.reply(
+            replyToken,
+            "ℹ️ Baht ได้รับข้อความนี้แล้วครับ กำลังดำเนินการหรือประมวลผลไปแล้ว",
+          );
+          return;
+        }
+
+        if (result.status === "quota_exceeded") {
+          await deps.reply(
+            replyToken,
+            formatQuotaMessage(result.retryAt),
+          );
+          return;
+        }
 
         await deps.reply(
           replyToken,
@@ -231,18 +257,17 @@ async function dispatch(
         return;
       }
 
-      // Unsupported message types.
       await deps.reply(
         replyToken,
         messages.unsupported,
       );
+
       return;
     }
 
     case "postback": {
       if (!replyToken) return;
 
-      // Verify the sender before allowing any database mutation.
       const user = await deps.resolveUser(lineUserId);
 
       if (!user) {
@@ -267,9 +292,6 @@ async function dispatch(
         return;
       }
 
-      /**
-       * Edit transaction proposal.
-       */
       if (postback.action === "edit") {
         const started = await deps.startEdit(
           user.id,
@@ -286,9 +308,6 @@ async function dispatch(
         return;
       }
 
-      /**
-       * Confirm transaction proposal.
-       */
       if (postback.action === "confirm") {
         const result = await deps.confirmProposal(
           user.id,
@@ -296,16 +315,11 @@ async function dispatch(
         );
 
         const responses = {
-          confirmed:
-            "✅ บันทึกรายการเรียบร้อยแล้ว!",
-          already_confirmed:
-            "ℹ️ รายการนี้ถูกบันทึกไปแล้ว",
-          expired:
-            "⌛ รายการหมดอายุแล้ว กรุณาส่งข้อความใหม่",
-          not_confirmable:
-            "⚠️ รายการนี้ไม่สามารถยืนยันได้",
-          not_found:
-            "⚠️ ไม่พบรายการนี้",
+          confirmed: "✅ บันทึกรายการเรียบร้อยแล้ว!",
+          already_confirmed: "ℹ️ รายการนี้ถูกบันทึกไปแล้ว",
+          expired: "⌛ รายการหมดอายุแล้ว กรุณาส่งข้อความใหม่",
+          not_confirmable: "⚠️ รายการนี้ไม่สามารถยืนยันได้",
+          not_found: "⚠️ ไม่พบรายการนี้",
         };
 
         await deps.reply(
@@ -316,9 +330,6 @@ async function dispatch(
         return;
       }
 
-      /**
-       * Cancel transaction proposal.
-       */
       if (postback.action === "cancel") {
         const result = await deps.cancelProposal(
           user.id,
@@ -326,16 +337,11 @@ async function dispatch(
         );
 
         const responses = {
-          cancelled:
-            "❌ ยกเลิกรายการเรียบร้อยแล้ว",
-          already_cancelled:
-            "ℹ️ รายการนี้ถูกยกเลิกไปแล้ว",
-          expired:
-            "⌛ รายการหมดอายุแล้ว",
-          not_cancelable:
-            "⚠️ ไม่สามารถยกเลิกรายการนี้ได้",
-          not_found:
-            "⚠️ ไม่พบรายการนี้",
+          cancelled: "❌ ยกเลิกรายการเรียบร้อยแล้ว",
+          already_cancelled: "ℹ️ รายการนี้ถูกยกเลิกไปแล้ว",
+          expired: "⌛ รายการหมดอายุแล้ว",
+          not_cancelable: "⚠️ ไม่สามารถยกเลิกรายการนี้ได้",
+          not_found: "⚠️ ไม่พบรายการนี้",
         };
 
         await deps.reply(
@@ -349,16 +355,11 @@ async function dispatch(
       return;
     }
 
-    // Unfollow and unsupported event types require no reply.
     default:
       return;
   }
 }
 
-/**
- * Convert errors to safe operational codes.
- * Never expose message contents, credentials, or raw errors.
- */
 function errorCodeFor(error: unknown): string {
   const status = (
     error as { status?: unknown } | null

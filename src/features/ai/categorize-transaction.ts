@@ -1,19 +1,28 @@
+
 import "server-only";
 
 import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
+
 import type { Category } from "@/features/categories/service";
+import {
+  reserveGeminiRequest,
+  recordGeminiUsage,
+} from "./usage";
 
 const selectionSchema = z.object({
   categoryId: z.string().uuid().nullable(),
 });
 
 export async function categorizeTransaction(
+  userId: string,
   description: string,
   type: "income" | "expense",
   categories: Category[],
 ): Promise<string | null> {
-  const allowed = categories.filter((category) => category.type === type);
+  const allowed = categories.filter(
+    (category) => category.type === type,
+  );
 
   if (allowed.length === 0) {
     return null;
@@ -29,10 +38,14 @@ export async function categorizeTransaction(
     throw new Error("GEMINI_API_KEY is missing");
   }
 
+  // Reserve quota before contacting Gemini.
+  const usageDate = await reserveGeminiRequest(userId);
+
   const ai = new GoogleGenAI({
     apiKey,
-    // Stay well inside the job lease and the function time limit.
-    httpOptions: { timeout: 20_000 },
+    httpOptions: {
+      timeout: 20_000,
+    },
   });
 
   const response = await ai.models.generateContent({
@@ -58,6 +71,7 @@ export async function categorizeTransaction(
     }),
     config: {
       temperature: 0,
+      maxOutputTokens: 128,
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -72,11 +86,21 @@ export async function categorizeTransaction(
     },
   });
 
+  // Record usage even if the returned JSON is malformed.
+  await recordGeminiUsage(
+    userId,
+    response.usageMetadata?.promptTokenCount ?? 0,
+    response.usageMetadata?.candidatesTokenCount ?? 0,
+    usageDate,
+  );
+
   if (!response.text) {
     throw new Error("Empty Gemini response");
   }
 
-  const parsed = selectionSchema.parse(JSON.parse(response.text));
+  const parsed = selectionSchema.parse(
+    JSON.parse(response.text),
+  );
 
   if (parsed.categoryId === null) {
     return null;

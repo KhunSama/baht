@@ -29,18 +29,26 @@ function isAuthorized(request: NextRequest): boolean {
 export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
+  const noStore = { "Cache-Control": "no-store" };
+
   if (!isAuthorized(request)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401, headers: noStore },
+    );
   }
 
   // Explicitly opt in to processing a queued job.
   // An ordinary authentication check must not trigger AI calls.
   const mode = request.headers.get("x-baht-worker-mode");
   if (mode !== "process-one" && mode !== "deliver-one" && mode !== "run-all") {
-    return NextResponse.json({
-      ok: true,
-      status: "worker_authenticated",
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        status: "worker_authenticated",
+      },
+      { headers: noStore },
+    );
   }
 
   // Keep live AI processing disabled until delivery
@@ -48,7 +56,7 @@ export async function POST(request: NextRequest) {
   if (process.env.AI_WORKER_ENABLED !== "true") {
     return NextResponse.json(
       { error: "Worker processing is disabled" },
-      { status: 503 },
+      { status: 503, headers: noStore },
     );
   }
 
@@ -59,8 +67,11 @@ export async function POST(request: NextRequest) {
         ? await processNextLineDelivery()
         : await processNextAiJob();
 
-  return NextResponse.json({
-    ok: true,
-    ...result,
-  });
+  return NextResponse.json(
+    {
+      ok: true,
+      ...result,
+    },
+    { headers: noStore },
+  );
 }

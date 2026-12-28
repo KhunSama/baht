@@ -8,7 +8,10 @@ export async function POST(request: NextRequest) {
   if (origin !== request.nextUrl.origin) {
     return NextResponse.json(
       { error: "Invalid origin" },
-      { status: 403 },
+      {
+        status: 403,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 

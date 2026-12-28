@@ -1,6 +1,10 @@
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "@/features/line/messages";
-import { processEvent, type ProcessorDeps } from "@/features/line/processor";
+import {
+  processEvent,
+  type ProcessorDeps,
+} from "@/features/line/processor";
 import type { LineEvent } from "@/lib/line/events";
 
 const APPROVED = "Uapproved";
@@ -8,6 +12,8 @@ const STRANGER = "Ustranger";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const PROPOSAL_ID = "22222222-2222-4222-8222-222222222222";
+
+const RETRY_AT = "2026-12-24T00:00:00+07:00";
 
 function makeDeps(overrides: Partial<ProcessorDeps> = {}) {
   const defaults: ProcessorDeps = {
@@ -23,14 +29,16 @@ function makeDeps(overrides: Partial<ProcessorDeps> = {}) {
     ),
 
     reply: vi.fn(async () => undefined),
-    enqueueText: vi.fn(async () => undefined),
 
-    // Phase 3: Transaction confirmation
+    // Default behavior: message successfully queued.
+    enqueueText: vi.fn(async () => ({
+      status: "queued" as const,
+    })),
+
     confirmProposal: vi.fn(async () => "confirmed" as const),
 
     startEdit: vi.fn(async () => true),
 
-    // Phase 3: Transaction cancellation
     cancelProposal: vi.fn(async () => "cancelled" as const),
   };
 
@@ -40,7 +48,10 @@ function makeDeps(overrides: Partial<ProcessorDeps> = {}) {
   } satisfies ProcessorDeps;
 }
 
-const textEvent = (userId: string, text = "ค่าข้าว 120 บาท"): LineEvent => ({
+const textEvent = (
+  userId: string,
+  text = "ค่าข้าว 120 บาท",
+): LineEvent => ({
   type: "message",
   webhookEventId: "evt-1",
   replyToken: "reply-token",
@@ -77,7 +88,85 @@ describe("approved user", () => {
       "msg-1",
       "ค่าข้าว 120 บาท",
     );
+
     expect(deps.reply).toHaveBeenCalledWith(
+      "reply-token",
+      expect.stringContaining("กำลังรอประมวลผล"),
+    );
+
+    expect(deps.finishEvent).toHaveBeenCalledWith("row-1", {
+      status: "processed",
+    });
+  });
+
+  it("handles a successfully queued message", async () => {
+    deps = makeDeps({
+      enqueueText: vi.fn(async () => ({
+        status: "queued" as const,
+      })),
+    });
+
+    expect(await processEvent(textEvent(APPROVED), deps)).toBe("processed");
+
+    expect(deps.reply).toHaveBeenCalledWith(
+      "reply-token",
+      expect.stringContaining("กำลังรอประมวลผล"),
+    );
+
+    expect(deps.finishEvent).toHaveBeenCalledWith("row-1", {
+      status: "processed",
+    });
+  });
+
+  it("handles duplicate messages without sending a processing acknowledgement", async () => {
+    deps = makeDeps({
+      enqueueText: vi.fn(async () => ({
+        status: "duplicate" as const,
+      })),
+    });
+
+    expect(await processEvent(textEvent(APPROVED), deps)).toBe("processed");
+
+    expect(deps.enqueueText).toHaveBeenCalledOnce();
+
+    expect(deps.reply).toHaveBeenCalledOnce();
+
+    expect(deps.reply).toHaveBeenCalledWith(
+      "reply-token",
+      expect.stringContaining("ได้รับข้อความนี้แล้ว"),
+    );
+
+    expect(deps.reply).not.toHaveBeenCalledWith(
+      "reply-token",
+      expect.stringContaining("กำลังรอประมวลผล"),
+    );
+  });
+
+  it("rejects messages when the daily quota is exhausted", async () => {
+    deps = makeDeps({
+      enqueueText: vi.fn(async () => ({
+        status: "quota_exceeded" as const,
+        retryAt: RETRY_AT,
+      })),
+    });
+
+    expect(await processEvent(textEvent(APPROVED), deps)).toBe("processed");
+
+    expect(deps.enqueueText).toHaveBeenCalledOnce();
+
+    expect(deps.reply).toHaveBeenCalledOnce();
+
+    expect(deps.reply).toHaveBeenCalledWith(
+      "reply-token",
+      expect.stringContaining("ใช้โควต้าการบันทึกรายการครบแล้ว"),
+    );
+
+    expect(deps.reply).toHaveBeenCalledWith(
+      "reply-token",
+      expect.stringContaining("00:00"),
+    );
+
+    expect(deps.reply).not.toHaveBeenCalledWith(
       "reply-token",
       expect.stringContaining("กำลังรอประมวลผล"),
     );
@@ -129,14 +218,14 @@ describe("approved user", () => {
 
 describe("Phase 3 transaction postbacks", () => {
   it("confirms a transaction for an approved user", async () => {
-    const result = await processEvent(postbackEvent(APPROVED, "confirm"), deps);
+    const result = await processEvent(
+      postbackEvent(APPROVED, "confirm"),
+      deps,
+    );
 
     expect(result).toBe("processed");
-
     expect(deps.resolveUser).toHaveBeenCalledWith(APPROVED);
-
     expect(deps.confirmProposal).toHaveBeenCalledWith(USER_ID, PROPOSAL_ID);
-
     expect(deps.cancelProposal).not.toHaveBeenCalled();
 
     expect(deps.reply).toHaveBeenCalledWith(
@@ -150,12 +239,14 @@ describe("Phase 3 transaction postbacks", () => {
   });
 
   it("cancels a transaction for an approved user", async () => {
-    const result = await processEvent(postbackEvent(APPROVED, "cancel"), deps);
+    const result = await processEvent(
+      postbackEvent(APPROVED, "cancel"),
+      deps,
+    );
 
     expect(result).toBe("processed");
 
     expect(deps.cancelProposal).toHaveBeenCalledWith(USER_ID, PROPOSAL_ID);
-
     expect(deps.confirmProposal).not.toHaveBeenCalled();
 
     expect(deps.reply).toHaveBeenCalledWith(
@@ -165,7 +256,10 @@ describe("Phase 3 transaction postbacks", () => {
   });
 
   it("handles Edit without modifying a transaction", async () => {
-    const result = await processEvent(postbackEvent(APPROVED, "edit"), deps);
+    const result = await processEvent(
+      postbackEvent(APPROVED, "edit"),
+      deps,
+    );
 
     expect(result).toBe("processed");
 
@@ -200,9 +294,9 @@ describe("Phase 3 transaction postbacks", () => {
       })),
     });
 
-    expect(await processEvent(postbackEvent(APPROVED, "confirm"), deps)).toBe(
-      "duplicate",
-    );
+    expect(
+      await processEvent(postbackEvent(APPROVED, "confirm"), deps),
+    ).toBe("duplicate");
 
     expect(deps.resolveUser).not.toHaveBeenCalled();
     expect(deps.confirmProposal).not.toHaveBeenCalled();
@@ -217,7 +311,10 @@ describe("Phase 3 transaction postbacks", () => {
       }),
     });
 
-    const result = await processEvent(postbackEvent(APPROVED, "confirm"), deps);
+    const result = await processEvent(
+      postbackEvent(APPROVED, "confirm"),
+      deps,
+    );
 
     expect(result).toBe("failed");
 
@@ -240,7 +337,10 @@ describe("user who is not approved", () => {
   });
 
   it("cannot confirm another user's transaction", async () => {
-    const result = await processEvent(postbackEvent(STRANGER, "confirm"), deps);
+    const result = await processEvent(
+      postbackEvent(STRANGER, "confirm"),
+      deps,
+    );
 
     expect(result).toBe("processed");
 
@@ -254,7 +354,10 @@ describe("user who is not approved", () => {
   });
 
   it("cannot cancel another user's transaction", async () => {
-    const result = await processEvent(postbackEvent(STRANGER, "cancel"), deps);
+    const result = await processEvent(
+      postbackEvent(STRANGER, "cancel"),
+      deps,
+    );
 
     expect(result).toBe("processed");
 
@@ -305,7 +408,10 @@ describe("safety and idempotency", () => {
   });
 
   it("uses only the verified source user id, never an id from message text", async () => {
-    await processEvent(textEvent(STRANGER, `my id is ${APPROVED}`), deps);
+    await processEvent(
+      textEvent(STRANGER, `my id is ${APPROVED}`),
+      deps,
+    );
 
     expect(deps.resolveUser).toHaveBeenCalledWith(STRANGER);
   });
@@ -313,7 +419,10 @@ describe("safety and idempotency", () => {
   it("marks the event failed with a safe code when the LINE reply fails", async () => {
     deps = makeDeps({
       reply: vi.fn(async () => {
-        throw Object.assign(new Error("boom: secret details"), { status: 429 });
+        throw Object.assign(
+          new Error("boom: secret details"),
+          { status: 429 },
+        );
       }),
     });
 

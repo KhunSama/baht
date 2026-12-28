@@ -25,7 +25,7 @@ afterAll(async () => {
 });
 
 describe("schema", () => {
-  it("creates all eleven tables with row level security enabled", async () => {
+  it("creates all thirteen tables with row level security enabled", async () => {
     const { rows } = await db.query<{
       relname: string;
       relrowsecurity: boolean;
@@ -39,6 +39,8 @@ describe("schema", () => {
     expect(rows.map((r) => r.relname)).toEqual([
       "ai_insights",
       "ai_jobs",
+      "ai_usage_daily",
+      "ai_usage_global_daily",
       "auth_rate_limits",
       "categories",
       "line_deliveries",
