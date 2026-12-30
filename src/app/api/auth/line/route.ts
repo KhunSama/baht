@@ -29,46 +29,44 @@ const noStoreHeaders = {
   "Cache-Control": "no-store",
 };
 
-export async function POST(request: NextRequest) {
-  // STEP 1: Verify request origin.
+function logFailure(stage: string, error?: unknown) {
+  const safeError =
+    error instanceof Error
+      ? error.message
+      : "Unknown error";
 
+  console.error(`[LINE AUTH] ${stage}:`, safeError);
+}
+
+export async function POST(request: NextRequest) {
+  // STEP 1: Verify origin.
   const origin = request.headers.get("origin");
 
   if (origin !== request.nextUrl.origin) {
     return NextResponse.json(
       { error: "Invalid origin" },
-      {
-        status: 403,
-        headers: noStoreHeaders,
-      },
+      { status: 403, headers: noStoreHeaders },
     );
   }
 
-  // STEP 2: Apply authentication rate limiting.
-
+  // STEP 2: Rate limiting.
   const forwardedIp = request.headers.get(
     "x-vercel-forwarded-for",
   );
 
-  const clientIp = forwardedIp
-    ?.split(",")[0]
-    ?.trim();
-
-  const identifier = clientIp || "unknown-client";
+  const identifier =
+    forwardedIp?.split(",")[0]?.trim() || "unknown-client";
 
   let allowedAttempt: boolean;
 
   try {
     allowedAttempt = await consumeAuthRateLimit(identifier);
-  } catch {
+  } catch (error) {
+    logFailure("RATE_LIMIT_FAILED", error);
+
     return NextResponse.json(
-      {
-        error: "Authentication temporarily unavailable",
-      },
-      {
-        status: 503,
-        headers: noStoreHeaders,
-      },
+      { error: "Authentication temporarily unavailable" },
+      { status: 503, headers: noStoreHeaders },
     );
   }
 
@@ -85,8 +83,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 3: Read a bounded request body.
-
+  // STEP 3: Read bounded body.
   let rawBody: string;
 
   try {
@@ -98,48 +95,36 @@ export async function POST(request: NextRequest) {
     if (error instanceof RequestBodyTooLargeError) {
       return NextResponse.json(
         { error: "Request body too large" },
-        {
-          status: 413,
-          headers: noStoreHeaders,
-        },
+        { status: 413, headers: noStoreHeaders },
       );
     }
 
     if (error instanceof InvalidRequestBodyError) {
       return NextResponse.json(
         { error: "Invalid request body" },
-        {
-          status: 400,
-          headers: noStoreHeaders,
-        },
+        { status: 400, headers: noStoreHeaders },
       );
     }
 
     return NextResponse.json(
       { error: "Could not read request body" },
-      {
-        status: 400,
-        headers: noStoreHeaders,
-      },
+      { status: 400, headers: noStoreHeaders },
     );
   }
 
-  // STEP 4: Verify LINE Login configuration.
-
+  // STEP 4: LINE configuration.
   const channelId = process.env.LINE_LOGIN_CHANNEL_ID;
 
   if (!channelId) {
+    logFailure("MISSING_LINE_LOGIN_CHANNEL_ID");
+
     return NextResponse.json(
       { error: "Authentication unavailable" },
-      {
-        status: 503,
-        headers: noStoreHeaders,
-      },
+      { status: 503, headers: noStoreHeaders },
     );
   }
 
-  // STEP 5: Parse and validate the request.
-
+  // STEP 5: Parse request.
   let body: unknown;
 
   try {
@@ -147,10 +132,7 @@ export async function POST(request: NextRequest) {
   } catch {
     return NextResponse.json(
       { error: "Invalid request" },
-      {
-        status: 400,
-        headers: noStoreHeaders,
-      },
+      { status: 400, headers: noStoreHeaders },
     );
   }
 
@@ -159,15 +141,11 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid token" },
-      {
-        status: 400,
-        headers: noStoreHeaders,
-      },
+      { status: 400, headers: noStoreHeaders },
     );
   }
 
-  // STEP 6: Verify the ID token directly with LINE.
-
+  // STEP 6: Verify LINE token.
   let verification: Response;
 
   try {
@@ -176,8 +154,7 @@ export async function POST(request: NextRequest) {
       {
         method: "POST",
         headers: {
-          "Content-Type":
-            "application/x-www-form-urlencoded",
+          "Content-Type": "application/x-www-form-urlencoded",
         },
         body: new URLSearchParams({
           id_token: parsed.data.idToken,
@@ -187,95 +164,94 @@ export async function POST(request: NextRequest) {
         cache: "no-store",
       },
     );
-  } catch {
+  } catch (error) {
+    logFailure("LINE_VERIFICATION_REQUEST_FAILED", error);
+
     return NextResponse.json(
       { error: "LINE verification unavailable" },
-      {
-        status: 503,
-        headers: noStoreHeaders,
-      },
+      { status: 503, headers: noStoreHeaders },
     );
   }
 
   if (!verification.ok) {
+    logFailure("LINE_VERIFICATION_REJECTED", {
+      status: verification.status,
+    });
+
     return NextResponse.json(
       { error: "LINE authentication failed" },
-      {
-        status: 401,
-        headers: noStoreHeaders,
-      },
+      { status: 401, headers: noStoreHeaders },
     );
   }
 
-  // STEP 7: Validate verified token claims.
-
+  // STEP 7: Validate claims.
   let verifiedBody: unknown;
 
   try {
     verifiedBody = await verification.json();
-  } catch {
+  } catch (error) {
+    logFailure("INVALID_LINE_VERIFICATION_RESPONSE", error);
+
     return NextResponse.json(
       { error: "Invalid LINE verification response" },
-      {
-        status: 502,
-        headers: noStoreHeaders,
-      },
+      { status: 502, headers: noStoreHeaders },
     );
   }
 
-  const verified = verifiedTokenSchema.safeParse(
-    verifiedBody,
-  );
+  const verified = verifiedTokenSchema.safeParse(verifiedBody);
 
   if (
     !verified.success ||
     verified.data.aud !== channelId ||
     verified.data.exp <= Math.floor(Date.now() / 1000)
   ) {
+    logFailure("INVALID_LINE_IDENTITY");
+
     return NextResponse.json(
       { error: "Invalid LINE identity" },
-      {
-        status: 401,
-        headers: noStoreHeaders,
-      },
+      { status: 401, headers: noStoreHeaders },
     );
   }
 
-  // STEP 8: Resolve the existing Baht account.
+  // STEP 8: Resolve Baht account.
+  let userResult;
 
-  const { data: user, error } = await getSupabaseAdmin()
-    .from("users")
-    .select("id, line_user_id, is_active")
-    .eq("line_user_id", verified.data.sub)
-    .maybeSingle();
+  try {
+    userResult = await getSupabaseAdmin()
+      .from("users")
+      .select("id, line_user_id, is_active")
+      .eq("line_user_id", verified.data.sub)
+      .maybeSingle();
+  } catch (error) {
+    logFailure("SUPABASE_ACCOUNT_LOOKUP_FAILED", error);
+
+    return NextResponse.json(
+      { error: "Account lookup unavailable" },
+      { status: 503, headers: noStoreHeaders },
+    );
+  }
+
+  const { data: user, error } = userResult;
 
   if (error) {
-    console.error(
-      "LINE account lookup failed",
-      error.code,
-    );
+    logFailure("SUPABASE_ACCOUNT_LOOKUP_ERROR", {
+      code: error.code,
+    });
 
     return NextResponse.json(
       { error: "Account lookup failed" },
-      {
-        status: 500,
-        headers: noStoreHeaders,
-      },
+      { status: 500, headers: noStoreHeaders },
     );
   }
 
   if (!user || !user.is_active) {
     return NextResponse.json(
       { error: "Account not approved" },
-      {
-        status: 403,
-        headers: noStoreHeaders,
-      },
+      { status: 403, headers: noStoreHeaders },
     );
   }
 
-  // STEP 9: Enforce the LINE allowlist.
-
+  // STEP 9: Allowlist.
   const allowed = new Set(
     (process.env.LINE_ALLOWED_USER_IDS ?? "")
       .split(",")
@@ -286,36 +262,27 @@ export async function POST(request: NextRequest) {
   if (!allowed.has(user.line_user_id)) {
     return NextResponse.json(
       { error: "Account not approved" },
-      {
-        status: 403,
-        headers: noStoreHeaders,
-      },
+      { status: 403, headers: noStoreHeaders },
     );
   }
 
-  // STEP 10: Create the authenticated Baht session.
-
+  // STEP 10: Create session.
   try {
     await createSession({
       userId: user.id,
       lineUserId: user.line_user_id,
     });
-  } catch {
+  } catch (error) {
+    logFailure("SESSION_CREATION_FAILED", error);
+
     return NextResponse.json(
       { error: "Could not create session" },
-      {
-        status: 503,
-        headers: noStoreHeaders,
-      },
+      { status: 503, headers: noStoreHeaders },
     );
   }
 
-  // STEP 11: Authentication successful.
-
   return NextResponse.json(
     { ok: true },
-    {
-      headers: noStoreHeaders,
-    },
+    { headers: noStoreHeaders },
   );
 }
