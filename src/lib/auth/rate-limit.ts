@@ -22,33 +22,39 @@ function hashIdentifier(identifier: string): string {
     .digest("hex");
 }
 
+/**
+ * Log only safe, structured error metadata.
+ * Never log request identifiers, secrets, tokens or raw IPs.
+ */
 function logSafeError(error: unknown): void {
-  if (error instanceof Error) {
-    const details = error as Error & {
-      code?: unknown;
-      status?: unknown;
-      cause?: unknown;
-    };
-
-    const cause = details.cause;
-
+  if (
+    error === null ||
+    typeof error !== "object"
+  ) {
     console.error("Auth rate limit failed", {
-      name: details.name,
-      code: details.code,
-      status: details.status,
-      message: details.message.slice(0, 300),
-      causeName:
-        cause instanceof Error ? cause.name : undefined,
-      causeCode:
-        cause && typeof cause === "object" && "code" in cause
-          ? String(cause.code).slice(0, 80)
-          : undefined,
+      errorType: typeof error,
     });
-
     return;
   }
 
-  console.error("Auth rate limit failed: unknown error type");
+  const value = error as Record<string, unknown>;
+
+  const safeString = (field: unknown): string | undefined =>
+    typeof field === "string"
+      ? field.slice(0, 300)
+      : undefined;
+
+  console.error("Auth rate limit failed", {
+    name: safeString(value.name),
+    code: safeString(value.code),
+    message: safeString(value.message),
+    details: safeString(value.details),
+    hint: safeString(value.hint),
+    status:
+      typeof value.status === "number"
+        ? value.status
+        : undefined,
+  });
 }
 
 export async function consumeAuthRateLimit(
