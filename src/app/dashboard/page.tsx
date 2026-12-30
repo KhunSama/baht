@@ -1,3 +1,4 @@
+
 "use client";
 
 import DashboardView from "@/features/dashboard/dashboard-view";
@@ -9,9 +10,10 @@ type LoginState =
   | "unauthorized"
   | "error";
 
+const RETRY_KEY = "baht_liff_auth_retry";
+
 export default function DashboardPage() {
-  const [state, setState] =
-    useState<LoginState>("loading");
+  const [state, setState] = useState<LoginState>("loading");
 
   useEffect(() => {
     let cancelled = false;
@@ -32,7 +34,7 @@ export default function DashboardPage() {
 
         if (!liff.isLoggedIn()) {
           liff.login({
-            redirectUri: window.location.href,
+            redirectUri: `${window.location.origin}/dashboard`,
           });
           return;
         }
@@ -49,23 +51,53 @@ export default function DashboardPage() {
             "Content-Type": "application/json",
           },
           credentials: "same-origin",
+          cache: "no-store",
           body: JSON.stringify({ idToken }),
         });
 
         if (cancelled) return;
 
+        if (response.status === 401) {
+          const alreadyRetried =
+            sessionStorage.getItem(RETRY_KEY) === "true";
+
+          if (!alreadyRetried) {
+            sessionStorage.setItem(RETRY_KEY, "true");
+
+            liff.logout();
+
+            liff.login({
+              redirectUri: `${window.location.origin}/dashboard`,
+            });
+
+            return;
+          }
+
+          sessionStorage.removeItem(RETRY_KEY);
+          throw new Error("LINE authentication was rejected");
+        }
+
         if (response.status === 403) {
+          sessionStorage.removeItem(RETRY_KEY);
           setState("unauthorized");
           return;
         }
 
         if (!response.ok) {
-          throw new Error("Authentication failed");
+          throw new Error(
+            `Authentication failed (${response.status})`,
+          );
         }
 
+        sessionStorage.removeItem(RETRY_KEY);
         setState("authenticated");
-      } catch {
+      } catch (error) {
         if (!cancelled) {
+          console.error(
+            "Baht authentication failed:",
+            error instanceof Error ? error.message : "Unknown error",
+          );
+
           setState("error");
         }
       }
@@ -93,7 +125,7 @@ export default function DashboardPage() {
 
         {state === "unauthorized" && (
           <p>
-            บัญชี LINE นี้ยังไม่ได้รับอนุญาตให้ใช้งาน Baht
+            บัญชี LINE นี้ยังไม่ได้รับอนุญาตให้เข้าใช้งาน Baht
           </p>
         )}
 
