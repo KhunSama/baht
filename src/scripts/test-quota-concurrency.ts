@@ -3,8 +3,10 @@ import { loadEnvConfig } from "@next/env";
 import { createClient } from "@supabase/supabase-js";
 import { randomUUID } from "node:crypto";
 
-// Load .env.local before reading credentials.
+// Load .env.local.
 loadEnvConfig(process.cwd());
+
+const EXPECTED_PROJECT_REF = "scfmraairquujgaonwdd";
 
 const USER_QUOTA = 5;
 const GLOBAL_QUOTA = 7;
@@ -14,14 +16,44 @@ const supabaseUrl = process.env.STAGING_SUPABASE_URL;
 const serviceRoleKey =
   process.env.STAGING_SUPABASE_SERVICE_ROLE_KEY;
 
-if (!supabaseUrl || !serviceRoleKey) {
+// Require explicit confirmation because global quota usage
+// is permanent and cannot be safely rolled back.
+if (process.env.BAHT_ALLOW_STAGING_QUOTA_TEST !== "true") {
   throw new Error(
-    "Missing staging credentials. Check .env.local.",
+    "Set BAHT_ALLOW_STAGING_QUOTA_TEST=true to confirm staging quota consumption.",
   );
 }
 
-if (!supabaseUrl.startsWith("https://")) {
-  throw new Error("Invalid staging Supabase URL.");
+if (!supabaseUrl || !serviceRoleKey) {
+  throw new Error("Missing staging Supabase credentials.");
+}
+
+function verifyStagingUrl(value: string): void {
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Invalid staging Supabase URL.");
+  }
+
+  if (
+    url.protocol !== "https:" ||
+    url.hostname !== `${EXPECTED_PROJECT_REF}.supabase.co` ||
+    url.port !== "" ||
+    url.username !== "" ||
+    url.password !== ""
+  ) {
+    throw new Error(
+      "Refusing to run: Supabase URL does not match the approved staging project.",
+    );
+  }
+}
+
+verifyStagingUrl(supabaseUrl);
+
+if (serviceRoleKey.length < 20) {
+  throw new Error("Invalid staging service-role credential.");
 }
 
 const supabase = createClient(
@@ -36,24 +68,10 @@ const supabase = createClient(
   },
 );
 
-function bangkokDate(): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Bangkok",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-
-  const values = Object.fromEntries(
-    parts.map((part) => [part.type, part.value]),
-  );
-
-  return `${values.year}-${values.month}-${values.day}`;
-}
-
 type Reservation = {
   allowed: boolean;
   usage_date: string;
+  request_id: string | null;
 };
 
 const createdUserIds: string[] = [];
@@ -101,7 +119,8 @@ async function reserve(
   if (
     !data ||
     typeof data.allowed !== "boolean" ||
-    typeof data.usage_date !== "string"
+    typeof data.usage_date !== "string" ||
+    !("request_id" in data)
   ) {
     throw new Error(
       "Unexpected Gemini reservation response.",
@@ -150,7 +169,10 @@ async function testUserQuota(
     ),
   );
 
-  const allowed = results.filter((r) => r.allowed).length;
+  const allowed = results.filter(
+    (result) => result.allowed,
+  ).length;
+
   const rejected = results.length - allowed;
 
   console.log(`Accepted: ${allowed}`);
@@ -162,7 +184,11 @@ async function testUserQuota(
     );
   }
 
-  if (results.some((r) => r.usage_date !== usageDate)) {
+  if (
+    results.some(
+      (result) => result.usage_date !== usageDate,
+    )
+  ) {
     throw new Error("Reservation date mismatch.");
   }
 
@@ -212,7 +238,10 @@ async function testGlobalQuota(
     ),
   );
 
-  const allowed = results.filter((r) => r.allowed).length;
+  const allowed = results.filter(
+    (result) => result.allowed,
+  ).length;
+
   const rejected = results.length - allowed;
 
   console.log(`Accepted: ${allowed}`);
@@ -224,7 +253,11 @@ async function testGlobalQuota(
     );
   }
 
-  if (results.some((r) => r.usage_date !== usageDate)) {
+  if (
+    results.some(
+      (result) => result.usage_date !== usageDate,
+    )
+  ) {
     throw new Error("Reservation date mismatch.");
   }
 
@@ -260,17 +293,36 @@ async function cleanupTestUsers(): Promise<void> {
 }
 
 async function main() {
-  const usageDate = bangkokDate();
-
   console.log("==================================");
   console.log("BAHT STAGING CONCURRENCY TEST");
   console.log("==================================");
-  console.log(`Bangkok date: ${usageDate}`);
+  console.log(`Staging project: ${EXPECTED_PROJECT_REF}`);
   console.log(`Concurrent requests: ${CONCURRENT_REQUESTS}`);
+
+  const { data: projectData, error: projectError } =
+    await supabase.from("users").select("id").limit(0);
+
+  if (projectError) {
+    throw new Error(
+      `Staging connectivity check failed: ${projectError.code}`,
+    );
+  }
+
+  const usageDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 
   const globalBaseline = await getGlobalCount(usageDate);
 
+  console.log(`Bangkok date: ${usageDate}`);
   console.log(`Existing global usage: ${globalBaseline}`);
+
+  console.log(
+    "\nWARNING: This test permanently consumes 12 global Gemini request reservations.",
+  );
 
   let successful = false;
 

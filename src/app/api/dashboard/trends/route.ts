@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 import { requireUser } from "@/lib/auth/require-user";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
+import { consumeDashboardRateLimit } from "@/lib/dashboard/rate-limit";
 
 export async function GET() {
   let user;
@@ -12,14 +13,48 @@ export async function GET() {
   } catch {
     return NextResponse.json(
       { error: "Service unavailable" },
-      { status: 503 },
+      {
+        status: 503,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 
   if (!user) {
     return NextResponse.json(
       { error: "Unauthorized" },
-      { status: 401 },
+      {
+        status: 401,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
+  }
+
+  try {
+    const allowed = await consumeDashboardRateLimit(
+      user.id,
+      "trends",
+    );
+
+    if (!allowed) {
+      return NextResponse.json(
+        { error: "Too many requests" },
+        {
+          status: 429,
+          headers: {
+            "Cache-Control": "no-store",
+            "Retry-After": "60",
+          },
+        },
+      );
+    }
+  } catch {
+    return NextResponse.json(
+      { error: "Service unavailable" },
+      {
+        status: 503,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 
@@ -68,7 +103,10 @@ export async function GET() {
 
     return NextResponse.json(
       { error: "Could not load trends" },
-      { status: 500 },
+      {
+        status: 500,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 

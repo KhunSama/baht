@@ -1,40 +1,94 @@
+
 import { after, NextRequest, NextResponse } from "next/server";
 import { handleLineEvents } from "@/features/line/service";
 import { runWorkers } from "@/features/workers/run-workers";
 import { getLineEnv } from "@/lib/env";
-import { parseLineEvents, webhookBodySchema } from "@/lib/line/events";
+import {
+  parseLineEvents,
+  webhookBodySchema,
+} from "@/lib/line/events";
 import { verifyLineSignature } from "@/lib/line/signature";
+import {
+  readLimitedBody,
+  RequestBodyTooLargeError,
+  InvalidRequestBodyError,
+} from "@/lib/http/read-limited-body";
 
-// Allow the work scheduled with after() enough time to finish.
 export const maxDuration = 60;
 
-// Response shape follows context.md section 10.6: { data, error }.
+const MAX_WEBHOOK_BODY_BYTES = 1_048_576;
+
 function fail(status: number, code: string, message: string) {
   return NextResponse.json(
     { data: null, error: { code, message } },
-    { status },
+    {
+      status,
+      headers: {
+        "Cache-Control": "no-store",
+      },
+    },
   );
 }
 
 /**
- * LINE Messaging API webhook (context.md section 6.2).
+ * LINE Messaging API webhook.
  *
- * Order matters:
- *  1. Read the RAW body (the signature covers the exact bytes LINE sent).
- *  2. Verify the signature. Nothing else happens before this passes.
- *  3. Only then parse and process the events.
+ * Processing order:
+ * 1. Load configuration.
+ * 2. Read a bounded raw request body.
+ * 3. Verify LINE signature.
+ * 4. Parse and validate JSON.
+ * 5. Process verified events.
  */
 export async function POST(request: NextRequest) {
   let channelSecret: string;
+
   try {
     channelSecret = getLineEnv().LINE_CHANNEL_SECRET;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "LINE env error");
-    return fail(500, "SERVER_MISCONFIGURED", "The server is not configured.");
+    console.error(
+      error instanceof Error ? error.message : "LINE env error",
+    );
+
+    return fail(
+      500,
+      "SERVER_MISCONFIGURED",
+      "The server is not configured.",
+    );
   }
 
-  const rawBody = await request.text();
+  let rawBody: string;
 
+  try {
+    rawBody = await readLimitedBody(
+      request,
+      MAX_WEBHOOK_BODY_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      return fail(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        "The request body exceeds the allowed size.",
+      );
+    }
+
+    if (error instanceof InvalidRequestBodyError) {
+      return fail(
+        400,
+        "INVALID_BODY",
+        "The request body is invalid.",
+      );
+    }
+
+    return fail(
+      400,
+      "INVALID_BODY",
+      "The request body could not be read.",
+    );
+  }
+
+  // Verify the exact raw body before parsing JSON.
   if (
     !verifyLineSignature(
       rawBody,
@@ -42,28 +96,47 @@ export async function POST(request: NextRequest) {
       channelSecret,
     )
   ) {
-    return fail(401, "INVALID_SIGNATURE", "Invalid signature.");
+    return fail(
+      401,
+      "INVALID_SIGNATURE",
+      "Invalid signature.",
+    );
   }
 
   let json: unknown;
+
   try {
     json = JSON.parse(rawBody);
   } catch {
-    return fail(400, "INVALID_JSON", "The request body is not valid JSON.");
+    return fail(
+      400,
+      "INVALID_JSON",
+      "The request body is not valid JSON.",
+    );
   }
 
   const body = webhookBodySchema.safeParse(json);
+
   if (!body.success) {
-    return fail(400, "VALIDATION_ERROR", "The request could not be processed.");
+    return fail(
+      400,
+      "VALIDATION_ERROR",
+      "The request could not be processed.",
+    );
   }
 
-  // LINE's "Verify" button in the console sends an empty events array.
-  const { events, invalidCount } = parseLineEvents(body.data.events);
+  const { events, invalidCount } = parseLineEvents(
+    body.data.events,
+  );
+
   const summary = await handleLineEvents(events);
 
-  console.log("LINE webhook handled", { ...summary, invalid: invalidCount });
+  console.log("LINE webhook handled", {
+    ...summary,
+    invalid: invalidCount,
+  });
 
-  // Runs after the response is sent, so LINE still gets a quick answer.
+  // Start background workers after responding to LINE.
   if (summary.processed > 0) {
     after(async () => {
       try {
@@ -71,15 +144,14 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         console.error(
           "Background worker failed",
-          error instanceof Error ? error.message : "unknown error",
+          error instanceof Error
+            ? error.message
+            : "unknown error",
         );
       }
     });
   }
 
-  // If something failed, answer 500 so LINE can redeliver (when redelivery is
-  // enabled). Events that already succeeded are skipped on redelivery thanks
-  // to idempotency, so this is safe.
   if (summary.failed > 0) {
     return fail(
       500,
@@ -88,5 +160,12 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  return NextResponse.json({ data: { ...summary }, error: null });
+  return NextResponse.json(
+    { data: { ...summary }, error: null },
+    {
+      headers: {
+        "Cache-Control": "no-store",
+      },
+    },
+  );
 }

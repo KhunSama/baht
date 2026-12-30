@@ -1,9 +1,18 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+
 import { consumeAuthRateLimit } from "@/lib/auth/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
 import { createSession } from "@/lib/auth/session";
+
+import {
+  readLimitedBody,
+  RequestBodyTooLargeError,
+  InvalidRequestBodyError,
+} from "@/lib/http/read-limited-body";
+
+const MAX_LOGIN_BODY_BYTES = 16 * 1024;
 
 const requestSchema = z.object({
   idToken: z.string().min(1).max(10000),
@@ -16,13 +25,13 @@ const verifiedTokenSchema = z.object({
   exp: z.number(),
 });
 
+const noStoreHeaders = {
+  "Cache-Control": "no-store",
+};
+
 export async function POST(request: NextRequest) {
-  /**
-   * STEP 1 — Origin verification.
-   *
-   * Only allow authentication requests originating
-   * from Baht's own application.
-   */
+  // STEP 1: Verify request origin.
+
   const origin = request.headers.get("origin");
 
   if (origin !== request.nextUrl.origin) {
@@ -30,29 +39,21 @@ export async function POST(request: NextRequest) {
       { error: "Invalid origin" },
       {
         status: 403,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 2 — Authentication rate limiting.
-   *
-   * Use Vercel's forwarding header as the client
-   * identifier. Never accept a userId from the browser.
-   *
-   * The database stores only a keyed hash of this
-   * identifier, not the original IP address.
-   */
+  // STEP 2: Apply authentication rate limiting.
+
   const forwardedIp = request.headers.get(
     "x-vercel-forwarded-for",
   );
 
-  const clientIp = forwardedIp?.split(",")[0]?.trim();
+  const clientIp = forwardedIp
+    ?.split(",")[0]
+    ?.trim();
 
-  // Requests without a usable IP share one bucket.
   const identifier = clientIp || "unknown-client";
 
   let allowedAttempt: boolean;
@@ -60,38 +61,71 @@ export async function POST(request: NextRequest) {
   try {
     allowedAttempt = await consumeAuthRateLimit(identifier);
   } catch {
-    // Fail closed if the limiter is unavailable.
     return NextResponse.json(
       {
         error: "Authentication temporarily unavailable",
       },
       {
         status: 503,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
   if (!allowedAttempt) {
     return NextResponse.json(
-      {
-        error: "Too many login attempts",
-      },
+      { error: "Too many login attempts" },
       {
         status: 429,
         headers: {
+          ...noStoreHeaders,
           "Retry-After": "300",
-          "Cache-Control": "no-store",
         },
       },
     );
   }
 
-  /**
-   * STEP 3 — Verify LINE Login configuration.
-   */
+  // STEP 3: Read a bounded request body.
+
+  let rawBody: string;
+
+  try {
+    rawBody = await readLimitedBody(
+      request,
+      MAX_LOGIN_BODY_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      return NextResponse.json(
+        { error: "Request body too large" },
+        {
+          status: 413,
+          headers: noStoreHeaders,
+        },
+      );
+    }
+
+    if (error instanceof InvalidRequestBodyError) {
+      return NextResponse.json(
+        { error: "Invalid request body" },
+        {
+          status: 400,
+          headers: noStoreHeaders,
+        },
+      );
+    }
+
+    return NextResponse.json(
+      { error: "Could not read request body" },
+      {
+        status: 400,
+        headers: noStoreHeaders,
+      },
+    );
+  }
+
+  // STEP 4: Verify LINE Login configuration.
+
   const channelId = process.env.LINE_LOGIN_CHANNEL_ID;
 
   if (!channelId) {
@@ -99,28 +133,23 @@ export async function POST(request: NextRequest) {
       { error: "Authentication unavailable" },
       {
         status: 503,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 4 — Parse and validate request body.
-   */
+  // STEP 5: Parse and validate the request.
+
   let body: unknown;
 
   try {
-    body = await request.json();
+    body = JSON.parse(rawBody);
   } catch {
     return NextResponse.json(
       { error: "Invalid request" },
       {
         status: 400,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
@@ -132,19 +161,13 @@ export async function POST(request: NextRequest) {
       { error: "Invalid token" },
       {
         status: 400,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 5 — Verify the ID token directly with LINE.
-   *
-   * Never trust a decoded token or browser-provided
-   * LINE user ID without server-side verification.
-   */
+  // STEP 6: Verify the ID token directly with LINE.
+
   let verification: Response;
 
   try {
@@ -169,9 +192,7 @@ export async function POST(request: NextRequest) {
       { error: "LINE verification unavailable" },
       {
         status: 503,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
@@ -181,16 +202,13 @@ export async function POST(request: NextRequest) {
       { error: "LINE authentication failed" },
       {
         status: 401,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 6 — Validate verified token claims.
-   */
+  // STEP 7: Validate verified token claims.
+
   let verifiedBody: unknown;
 
   try {
@@ -200,9 +218,7 @@ export async function POST(request: NextRequest) {
       { error: "Invalid LINE verification response" },
       {
         status: 502,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
@@ -220,19 +236,13 @@ export async function POST(request: NextRequest) {
       { error: "Invalid LINE identity" },
       {
         status: 401,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 7 — Resolve the existing Baht account.
-   *
-   * Use only the LINE user ID returned by LINE's
-   * verification service.
-   */
+  // STEP 8: Resolve the existing Baht account.
+
   const { data: user, error } = await getSupabaseAdmin()
     .from("users")
     .select("id, line_user_id, is_active")
@@ -240,15 +250,16 @@ export async function POST(request: NextRequest) {
     .maybeSingle();
 
   if (error) {
-    console.error("LINE account lookup failed", error.code);
+    console.error(
+      "LINE account lookup failed",
+      error.code,
+    );
 
     return NextResponse.json(
       { error: "Account lookup failed" },
       {
         status: 500,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
@@ -258,18 +269,13 @@ export async function POST(request: NextRequest) {
       { error: "Account not approved" },
       {
         status: 403,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 8 — Enforce the existing LINE allowlist.
-   *
-   * A database user record alone does not grant access.
-   */
+  // STEP 9: Enforce the LINE allowlist.
+
   const allowed = new Set(
     (process.env.LINE_ALLOWED_USER_IDS ?? "")
       .split(",")
@@ -282,16 +288,13 @@ export async function POST(request: NextRequest) {
       { error: "Account not approved" },
       {
         status: 403,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 9 — Create the authenticated Baht session.
-   */
+  // STEP 10: Create the authenticated Baht session.
+
   try {
     await createSession({
       userId: user.id,
@@ -302,22 +305,17 @@ export async function POST(request: NextRequest) {
       { error: "Could not create session" },
       {
         status: 503,
-        headers: {
-          "Cache-Control": "no-store",
-        },
+        headers: noStoreHeaders,
       },
     );
   }
 
-  /**
-   * STEP 10 — Authentication successful.
-   */
+  // STEP 11: Authentication successful.
+
   return NextResponse.json(
     { ok: true },
     {
-      headers: {
-        "Cache-Control": "no-store",
-      },
+      headers: noStoreHeaders,
     },
   );
 }

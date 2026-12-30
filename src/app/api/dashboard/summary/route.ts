@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { requireUser } from "@/lib/auth/require-user";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
+import { consumeDashboardRateLimit } from "@/lib/dashboard/rate-limit";
 
 export async function GET(request: NextRequest) {
   let user;
@@ -12,14 +13,48 @@ export async function GET(request: NextRequest) {
   } catch {
     return NextResponse.json(
       { error: "Service unavailable" },
-      { status: 503 },
+      {
+        status: 503,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 
   if (!user) {
     return NextResponse.json(
       { error: "Unauthorized" },
-      { status: 401 },
+      {
+        status: 401,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
+  }
+
+  try {
+    const allowed = await consumeDashboardRateLimit(
+      user.id,
+      "summary",
+    );
+
+    if (!allowed) {
+      return NextResponse.json(
+        { error: "Too many requests" },
+        {
+          status: 429,
+          headers: {
+            "Cache-Control": "no-store",
+            "Retry-After": "60",
+          },
+        },
+      );
+    }
+  } catch {
+    return NextResponse.json(
+      { error: "Service unavailable" },
+      {
+        status: 503,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 
@@ -34,13 +69,14 @@ export async function GET(request: NextRequest) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     return NextResponse.json(
       { error: "Invalid month" },
-      { status: 400 },
+      {
+        status: 400,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 
-  const [year, monthNumber] = month
-    .split("-")
-    .map(Number);
+  const [year, monthNumber] = month.split("-").map(Number);
 
   const start = `${month}-01`;
 
@@ -60,12 +96,13 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(
       { error: "Could not load summary" },
-      { status: 500 },
+      {
+        status: 500,
+        headers: { "Cache-Control": "no-store" },
+      },
     );
   }
 
-  // Convert amounts to integer satang before addition.
-  // This avoids accumulating floating-point errors.
   let incomeSatang = 0;
   let expenseSatang = 0;
 

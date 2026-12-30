@@ -1,3 +1,4 @@
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   deleteSession: vi.fn(),
   consumeAuthRateLimit: vi.fn(),
+  consumeDashboardRateLimit: vi.fn(),
   listCategoriesForUser: vi.fn(),
   getSupabaseAdmin: vi.fn(),
   processNextAiJob: vi.fn(),
@@ -27,6 +29,10 @@ vi.mock("@/lib/auth/session", () => ({
 
 vi.mock("@/lib/auth/rate-limit", () => ({
   consumeAuthRateLimit: mocks.consumeAuthRateLimit,
+}));
+
+vi.mock("@/lib/dashboard/rate-limit", () => ({
+  consumeDashboardRateLimit: mocks.consumeDashboardRateLimit,
 }));
 
 vi.mock("@/features/categories/service", () => ({
@@ -59,10 +65,89 @@ import { GET as trendsGet } from "@/app/api/dashboard/trends/route";
 import { POST as workerPost } from "@/app/api/internal/ai-worker/route";
 
 const ORIG_ENV = { ...process.env };
+const WORKER_SECRET = "a".repeat(32);
+
+const USER = {
+  id: "11111111-1111-4111-8111-111111111111",
+  lineUserId: "U1",
+};
+
+function workerRequest(
+  secret?: string,
+  mode?: string,
+): NextRequest {
+  const headers = new Headers();
+
+  if (secret !== undefined) {
+    headers.set("authorization", `Bearer ${secret}`);
+  }
+
+  if (mode !== undefined) {
+    headers.set("x-baht-worker-mode", mode);
+  }
+
+  return new NextRequest(
+    "https://baht.app/api/internal/ai-worker",
+    {
+      method: "POST",
+      headers,
+    },
+  );
+}
+
+function mockSupabaseQuery(data: unknown[] = []) {
+  const query = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    gte: vi.fn(),
+    lt: vi.fn(),
+    order: vi.fn(),
+    limit: vi.fn(),
+  };
+
+  query.select.mockReturnValue(query);
+  query.eq.mockReturnValue(query);
+  query.gte.mockReturnValue(query);
+  query.lt.mockReturnValue(query);
+  query.order.mockReturnValue(query);
+  query.limit.mockResolvedValue({
+    data,
+    error: null,
+  });
+
+  query.lt.mockResolvedValue({
+    data,
+    error: null,
+  });
+
+  mocks.getSupabaseAdmin.mockReturnValue({
+    from: vi.fn().mockReturnValue(query),
+  });
+
+  return query;
+}
 
 beforeEach(() => {
   vi.resetAllMocks();
   process.env = { ...ORIG_ENV };
+
+  mocks.requireUser.mockResolvedValue(USER);
+  mocks.consumeDashboardRateLimit.mockResolvedValue(true);
+  mocks.listCategoriesForUser.mockResolvedValue([]);
+
+  mockSupabaseQuery([]);
+
+  mocks.processNextAiJob.mockResolvedValue({
+    status: "no_jobs",
+  });
+
+  mocks.processNextLineDelivery.mockResolvedValue({
+    status: "no_jobs",
+  });
+
+  mocks.runWorkers.mockResolvedValue({
+    processed: 0,
+  });
 });
 
 afterEach(() => {
@@ -79,6 +164,7 @@ describe("API security controls", () => {
       });
 
       const res = await lineAuthPost(req);
+
       expect(res.status).toBe(403);
       expect(res.headers.get("cache-control")).toBe("no-store");
     });
@@ -96,6 +182,7 @@ describe("API security controls", () => {
       });
 
       const res = await lineAuthPost(req);
+
       expect(res.status).toBe(429);
       expect(res.headers.get("retry-after")).toBe("300");
       expect(res.headers.get("cache-control")).toBe("no-store");
@@ -105,6 +192,7 @@ describe("API security controls", () => {
       mocks.getSession.mockResolvedValue(null);
 
       const res = await sessionGet();
+
       expect(res.status).toBe(401);
       expect(res.headers.get("cache-control")).toBe("no-store");
     });
@@ -116,6 +204,7 @@ describe("API security controls", () => {
       });
 
       const res = await logoutPost(req);
+
       expect(res.status).toBe(403);
       expect(res.headers.get("cache-control")).toBe("no-store");
       expect(mocks.deleteSession).not.toHaveBeenCalled();
@@ -129,9 +218,11 @@ describe("API security controls", () => {
       const summaryRes = await summaryGet(
         new NextRequest("https://baht.app/api/dashboard/summary"),
       );
+
       const txRes = await transactionsGet(
         new NextRequest("https://baht.app/api/dashboard/transactions"),
       );
+
       const catRes = await categoriesGet();
       const trendsRes = await trendsGet();
 
@@ -139,55 +230,191 @@ describe("API security controls", () => {
       expect(txRes.status).toBe(401);
       expect(catRes.status).toBe(401);
       expect(trendsRes.status).toBe(401);
+
+      expect(mocks.consumeDashboardRateLimit).not.toHaveBeenCalled();
     });
 
-    it("rejects invalid month on /api/dashboard/summary and invalid limit on /api/dashboard/transactions", async () => {
-      mocks.requireUser.mockResolvedValue({
-        id: "11111111-1111-4111-8111-111111111111",
-        lineUserId: "U1",
-      });
-
+    it("rejects invalid month and transaction limit", async () => {
       const badMonth = await summaryGet(
-        new NextRequest("https://baht.app/api/dashboard/summary?month=2026-13"),
+        new NextRequest(
+          "https://baht.app/api/dashboard/summary?month=2026-13",
+        ),
       );
+
       const badLimit = await transactionsGet(
-        new NextRequest("https://baht.app/api/dashboard/transactions?limit=999"),
+        new NextRequest(
+          "https://baht.app/api/dashboard/transactions?limit=999",
+        ),
       );
 
       expect(badMonth.status).toBe(400);
       expect(badLimit.status).toBe(400);
     });
+
+    it("returns 429 when dashboard rate limit is exhausted", async () => {
+      mocks.consumeDashboardRateLimit.mockResolvedValue(false);
+
+      const res = await summaryGet(
+        new NextRequest(
+          "https://baht.app/api/dashboard/summary",
+        ),
+      );
+
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).toBe("60");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    });
+
+    it("uses separate rate-limit buckets for dashboard endpoints", async () => {
+      const query = mockSupabaseQuery([]);
+
+      const categoriesRes = await categoriesGet();
+      const trendsRes = await trendsGet();
+
+      expect(categoriesRes.status).toBe(200);
+      expect(trendsRes.status).toBe(200);
+
+      expect(mocks.consumeDashboardRateLimit).toHaveBeenNthCalledWith(
+        1,
+        USER.id,
+        "categories",
+      );
+
+      expect(mocks.consumeDashboardRateLimit).toHaveBeenNthCalledWith(
+        2,
+        USER.id,
+        "trends",
+      );
+
+      expect(query.gte).toHaveBeenCalled();
+      expect(query.lt).toHaveBeenCalled();
+    });
   });
 
   describe("internal ai-worker endpoint", () => {
-    it("rejects requests without a valid 32+ char Bearer secret", async () => {
+    beforeEach(() => {
+      process.env.AI_WORKER_SECRET = WORKER_SECRET;
+      process.env.AI_WORKER_ENABLED = "true";
+    });
+
+    it("rejects requests when the worker secret is missing", async () => {
+      delete process.env.AI_WORKER_SECRET;
+
+      const res = await workerPost(workerRequest());
+
+      expect(res.status).toBe(401);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(mocks.runWorkers).not.toHaveBeenCalled();
+      expect(mocks.processNextAiJob).not.toHaveBeenCalled();
+      expect(mocks.processNextLineDelivery).not.toHaveBeenCalled();
+    });
+
+    it("rejects secrets shorter than 32 characters", async () => {
       process.env.AI_WORKER_SECRET = "short";
 
-      const req = new NextRequest("https://baht.app/api/internal/ai-worker", {
-        method: "POST",
-        headers: { authorization: "Bearer short" },
-      });
+      const res = await workerPost(workerRequest("short"));
 
-      const res = await workerPost(req);
       expect(res.status).toBe(401);
       expect(res.headers.get("cache-control")).toBe("no-store");
     });
 
-    it("returns 503 when AI_WORKER_ENABLED is not true", async () => {
-      process.env.AI_WORKER_SECRET = "a".repeat(32);
-      process.env.AI_WORKER_ENABLED = "false";
+    it("rejects an incorrect Bearer token", async () => {
+      const res = await workerPost(
+        workerRequest("b".repeat(32), "run-all"),
+      );
 
-      const req = new NextRequest("https://baht.app/api/internal/ai-worker", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${"a".repeat(32)}`,
-          "x-baht-worker-mode": "run-all",
+      expect(res.status).toBe(401);
+      expect(mocks.runWorkers).not.toHaveBeenCalled();
+    });
+
+    it("rejects requests without a Bearer authorization scheme", async () => {
+      const req = new NextRequest(
+        "https://baht.app/api/internal/ai-worker",
+        {
+          method: "POST",
+          headers: {
+            authorization: WORKER_SECRET,
+            "x-baht-worker-mode": "run-all",
+          },
         },
-      });
+      );
 
       const res = await workerPost(req);
+
+      expect(res.status).toBe(401);
+      expect(mocks.runWorkers).not.toHaveBeenCalled();
+    });
+
+    it("authenticates without processing when no explicit mode is supplied", async () => {
+      const res = await workerPost(
+        workerRequest(WORKER_SECRET),
+      );
+
+      expect(res.status).toBe(200);
+
+      await expect(res.json()).resolves.toMatchObject({
+        ok: true,
+        status: "worker_authenticated",
+      });
+
+      expect(mocks.runWorkers).not.toHaveBeenCalled();
+      expect(mocks.processNextAiJob).not.toHaveBeenCalled();
+      expect(mocks.processNextLineDelivery).not.toHaveBeenCalled();
+    });
+
+    it("rejects unknown worker modes without processing", async () => {
+      const res = await workerPost(
+        workerRequest(WORKER_SECRET, "invalid-mode"),
+      );
+
+      expect(res.status).toBe(200);
+      expect(mocks.runWorkers).not.toHaveBeenCalled();
+      expect(mocks.processNextAiJob).not.toHaveBeenCalled();
+      expect(mocks.processNextLineDelivery).not.toHaveBeenCalled();
+    });
+
+    it("returns 503 when AI_WORKER_ENABLED is not true", async () => {
+      process.env.AI_WORKER_ENABLED = "false";
+
+      const res = await workerPost(
+        workerRequest(WORKER_SECRET, "run-all"),
+      );
+
       expect(res.status).toBe(503);
       expect(mocks.runWorkers).not.toHaveBeenCalled();
+    });
+
+    it("runs only one AI job for process-one mode", async () => {
+      const res = await workerPost(
+        workerRequest(WORKER_SECRET, "process-one"),
+      );
+
+      expect(res.status).toBe(200);
+      expect(mocks.processNextAiJob).toHaveBeenCalledTimes(1);
+      expect(mocks.processNextLineDelivery).not.toHaveBeenCalled();
+      expect(mocks.runWorkers).not.toHaveBeenCalled();
+    });
+
+    it("runs only one LINE delivery for deliver-one mode", async () => {
+      const res = await workerPost(
+        workerRequest(WORKER_SECRET, "deliver-one"),
+      );
+
+      expect(res.status).toBe(200);
+      expect(mocks.processNextLineDelivery).toHaveBeenCalledTimes(1);
+      expect(mocks.processNextAiJob).not.toHaveBeenCalled();
+      expect(mocks.runWorkers).not.toHaveBeenCalled();
+    });
+
+    it("runs all workers only for run-all mode", async () => {
+      const res = await workerPost(
+        workerRequest(WORKER_SECRET, "run-all"),
+      );
+
+      expect(res.status).toBe(200);
+      expect(mocks.runWorkers).toHaveBeenCalledTimes(1);
+      expect(mocks.processNextAiJob).not.toHaveBeenCalled();
+      expect(mocks.processNextLineDelivery).not.toHaveBeenCalled();
     });
   });
 });

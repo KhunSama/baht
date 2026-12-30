@@ -1,12 +1,17 @@
+
 import { z } from "zod";
+
+/**
+ * Maximum number of events accepted in one LINE webhook batch.
+ */
+export const MAX_LINE_EVENTS = 100;
 
 /**
  * Shapes of the LINE webhook payload that Baht cares about.
  *
- * Schemas are "loose": unknown extra fields are allowed and ignored, because
- * LINE adds fields over time. We only validate what we actually read.
- * Everything in a webhook is untrusted until the signature has been verified,
- * and even then we validate the shape before using it.
+ * Unknown extra fields are allowed because LINE may add
+ * new fields over time. Only fields Baht actually reads
+ * are validated.
  */
 export const lineEventSchema = z.looseObject({
   type: z.string(),
@@ -31,18 +36,17 @@ export const lineEventSchema = z.looseObject({
 export type LineEvent = z.infer<typeof lineEventSchema>;
 
 export const webhookBodySchema = z.looseObject({
-  events: z.array(z.unknown()),
+  events: z.array(z.unknown()).max(MAX_LINE_EVENTS),
 });
 
 export type ParsedEvents = {
   events: LineEvent[];
-  /** Events that did not match the expected shape (skipped, not fatal). */
   invalidCount: number;
 };
 
 /**
- * Validates each event on its own so that one malformed event cannot make us
- * drop the rest of the batch.
+ * Validate each event independently.
+ * One malformed event does not discard valid events.
  */
 export function parseLineEvents(rawEvents: unknown[]): ParsedEvents {
   const events: LineEvent[] = [];
@@ -50,8 +54,12 @@ export function parseLineEvents(rawEvents: unknown[]): ParsedEvents {
 
   for (const raw of rawEvents) {
     const result = lineEventSchema.safeParse(raw);
-    if (result.success) events.push(result.data);
-    else invalidCount += 1;
+
+    if (result.success) {
+      events.push(result.data);
+    } else {
+      invalidCount += 1;
+    }
   }
 
   return { events, invalidCount };
