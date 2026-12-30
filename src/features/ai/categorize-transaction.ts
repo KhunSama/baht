@@ -5,30 +5,34 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
 
 import type { Category } from "@/features/categories/service";
+
 import {
   reserveGeminiRequest,
-  recordGeminiUsage,
+  type GeminiReservation,
 } from "./usage";
 
 const selectionSchema = z.object({
   categoryId: z.string().uuid().nullable(),
 });
 
+export type CategorizationResult = {
+  categoryId: string | null;
+  reservation: GeminiReservation;
+  inputTokens: number;
+  outputTokens: number;
+};
+
 export async function categorizeTransaction(
   userId: string,
   description: string,
   type: "income" | "expense",
   categories: Category[],
-): Promise<string | null> {
+): Promise<CategorizationResult | null> {
   const allowed = categories.filter(
     (category) => category.type === type,
   );
 
-  if (allowed.length === 0) {
-    return null;
-  }
-
-  if (!description.trim()) {
+  if (allowed.length === 0 || !description.trim()) {
     return null;
   }
 
@@ -39,7 +43,7 @@ export async function categorizeTransaction(
   }
 
   // Reserve quota before contacting Gemini.
-  const usageDate = await reserveGeminiRequest(userId);
+  const reservation = await reserveGeminiRequest(userId);
 
   const ai = new GoogleGenAI({
     apiKey,
@@ -86,14 +90,6 @@ export async function categorizeTransaction(
     },
   });
 
-  // Record usage even if the returned JSON is malformed.
-  await recordGeminiUsage(
-    userId,
-    response.usageMetadata?.promptTokenCount ?? 0,
-    response.usageMetadata?.candidatesTokenCount ?? 0,
-    usageDate,
-  );
-
   if (!response.text) {
     throw new Error("Empty Gemini response");
   }
@@ -102,14 +98,19 @@ export async function categorizeTransaction(
     JSON.parse(response.text),
   );
 
-  if (parsed.categoryId === null) {
-    return null;
-  }
-
   // Never trust an AI-generated category ID.
-  const selected = allowed.find(
-    (category) => category.id === parsed.categoryId,
-  );
+  const selected = parsed.categoryId === null
+    ? null
+    : allowed.find(
+        (category) => category.id === parsed.categoryId,
+      );
 
-  return selected?.id ?? null;
+  return {
+    categoryId: selected?.id ?? null,
+    reservation,
+    inputTokens:
+      response.usageMetadata?.promptTokenCount ?? 0,
+    outputTokens:
+      response.usageMetadata?.candidatesTokenCount ?? 0,
+  };
 }

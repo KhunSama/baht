@@ -35,6 +35,12 @@ vi.mock("@/features/transactions/proposals", () => proposals);
 
 vi.mock("@/features/ai/process-transaction", () => ({
   processTransaction,
+  AiStageLeaseExpiredError: class AiStageLeaseExpiredError extends Error {
+    constructor() {
+      super("AI stage lease expired or persistence failed");
+      this.name = "AiStageLeaseExpiredError";
+    }
+  },
 }));
 
 vi.mock("@/lib/line/client", () => ({
@@ -58,13 +64,6 @@ const job = {
   created_at: "2026-12-17T03:00:00Z",
 };
 
-const sent = (text: string) =>
-  expect(pushMessages).toHaveBeenCalledWith(
-    "U1",
-    [{ type: "text", text }],
-    job.id,
-  );
-
 beforeEach(() => {
   vi.resetAllMocks();
 
@@ -86,7 +85,11 @@ describe("processNextAiJob", () => {
 
     await processNextAiJob();
 
-    sent(text);
+    expect(pushMessages).toHaveBeenCalledWith(
+      "U1",
+      [{ type: "text", text }],
+      job.id,
+    );
   });
 
   it("tells the user only after the last failed attempt", async () => {
@@ -103,7 +106,11 @@ describe("processNextAiJob", () => {
 
     await processNextAiJob();
 
-    sent(messages.processingFailed);
+    expect(pushMessages).toHaveBeenCalledWith(
+      "U1",
+      [{ type: "text", text: messages.processingFailed }],
+      job.id,
+    );
   });
 
   it("does not replace a proposal that was already confirmed", async () => {
@@ -124,7 +131,11 @@ describe("processNextAiJob", () => {
 
     expect(processTransaction).not.toHaveBeenCalled();
 
-    sent(messages.editUnavailable);
+    expect(pushMessages).toHaveBeenCalledWith(
+      "U1",
+      [{ type: "text", text: messages.editUnavailable }],
+      job.id,
+    );
   });
 
   it("defers a job when the Gemini quota is exhausted", async () => {
@@ -144,12 +155,16 @@ describe("processNextAiJob", () => {
     );
 
     expect(jobs.failAiJob).not.toHaveBeenCalled();
-
     expect(jobs.completeAiJob).not.toHaveBeenCalled();
 
     expect(pushMessages).toHaveBeenCalledWith(
       "U1",
-      [{ type: "text", text: expect.stringContaining("โควต้า AI") }],
+      [
+        {
+          type: "text",
+          text: expect.stringContaining("โควตา AI"),
+        },
+      ],
       job.lease_token,
     );
   });
@@ -173,5 +188,6 @@ describe("processNextAiJob", () => {
     );
 
     expect(jobs.failAiJob).not.toHaveBeenCalled();
+    expect(pushMessages).not.toHaveBeenCalled();
   });
 });

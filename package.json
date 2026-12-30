@@ -37,6 +37,7 @@
     "eslint-config-next": "^16.5.3",
     "next": "^16.5.3",
     "prettier": "^3.10.3",
+    "supabase": "^3.8.0",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
     "typescript": "^5",

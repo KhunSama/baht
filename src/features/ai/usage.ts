@@ -1,3 +1,4 @@
+
 import "server-only";
 
 import { z } from "zod";
@@ -6,6 +7,12 @@ import { getSupabaseAdmin } from "@/lib/supabase/server";
 const USER_DAILY_LIMIT = 100;
 const GLOBAL_DAILY_LIMIT = 500;
 
+const uuidSchema = z.string().uuid();
+
+const usageDateSchema = z.string().regex(
+  /^\d{4}-\d{2}-\d{2}$/,
+);
+
 const tokenCountSchema = z.number()
   .int()
   .nonnegative()
@@ -13,8 +20,14 @@ const tokenCountSchema = z.number()
 
 const reserveResultSchema = z.object({
   allowed: z.boolean(),
-  usage_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  usage_date: usageDateSchema,
+  request_id: uuidSchema.nullable(),
 });
+
+export type GeminiReservation = {
+  requestId: string;
+  usageDate: string;
+};
 
 export class AiQuotaExceededError extends Error {
   constructor() {
@@ -23,16 +36,24 @@ export class AiQuotaExceededError extends Error {
   }
 }
 
+export class AiUsageAccountingError extends Error {
+  constructor() {
+    super("Gemini usage accounting failed");
+    this.name = "AiUsageAccountingError";
+  }
+}
+
 /**
- * Reserve one Gemini API request before calling Google.
+ * Reserve one Gemini request before contacting Google.
  *
- * Both the user's and project's daily limits are enforced
- * atomically by PostgreSQL. Returns the Bangkok usage_date
- * so token accounting is attributed to the same day.
+ * PostgreSQL atomically enforces user and global quotas
+ * and creates a unique usage ledger reservation.
  */
 export async function reserveGeminiRequest(
   userId: string,
-): Promise<string> {
+): Promise<GeminiReservation> {
+  uuidSchema.parse(userId);
+
   const { data, error } = await getSupabaseAdmin().rpc(
     "reserve_gemini_request",
     {
@@ -48,55 +69,77 @@ export async function reserveGeminiRequest(
       error.code,
     );
 
-    throw new Error("AI usage verification unavailable");
+    throw new Error(
+      "AI usage verification unavailable",
+    );
   }
 
   const parsed = reserveResultSchema.parse(data);
 
   if (!parsed.allowed) {
+    if (parsed.request_id !== null) {
+      throw new Error(
+        "Invalid rejected Gemini reservation",
+      );
+    }
+
     throw new AiQuotaExceededError();
   }
 
-  return parsed.usage_date;
+  if (!parsed.request_id) {
+    throw new Error(
+      "Gemini reservation ID missing",
+    );
+  }
+
+  return {
+    requestId: parsed.request_id,
+    usageDate: parsed.usage_date,
+  };
 }
 
 /**
  * Record actual Gemini token consumption.
  *
- * Token usage is recorded separately from request
- * reservations so failed requests are still counted.
+ * The request ID makes accounting idempotent.
+ *
+ * Identical retries do not increment counters twice.
+ * Conflicting retries are rejected by PostgreSQL.
+ *
+ * Accounting failures are propagated so the worker
+ * can retry accounting without repeating Gemini calls.
  */
 export async function recordGeminiUsage(
-  userId: string,
+  requestId: string,
   inputTokens: number,
   outputTokens: number,
-  usageDate?: string,
 ): Promise<void> {
+  uuidSchema.parse(requestId);
+
   const input = tokenCountSchema.parse(inputTokens);
   const output = tokenCountSchema.parse(outputTokens);
 
   const { data, error } = await getSupabaseAdmin().rpc(
     "record_gemini_token_usage",
     {
-      p_user_id: userId,
+      p_request_id: requestId,
       p_input_tokens: input,
       p_output_tokens: output,
-      ...(usageDate ? { p_usage_date: usageDate } : {}),
     },
   );
 
   if (error) {
-    // Do not retry an already completed Gemini request
-    // just because token accounting failed.
     console.error(
       "Gemini token accounting failed",
       error.code,
     );
 
-    return;
+    throw new AiUsageAccountingError();
   }
 
-  if (data !== true) {
-    console.error("Gemini token accounting returned false");
+  const recorded = z.boolean().parse(data);
+
+  if (!recorded) {
+    throw new AiUsageAccountingError();
   }
 }

@@ -6,6 +6,8 @@ import { getSupabaseAdmin } from "@/lib/supabase/server";
 
 const uuid = z.string().uuid();
 
+const stageResult = z.record(z.string(), z.unknown());
+
 const jobSchema = z.object({
   id: uuid,
   user_id: uuid,
@@ -25,6 +27,18 @@ const jobSchema = z.object({
   proposal_id: uuid.nullable(),
   edit_proposal_id: uuid.nullable(),
   created_at: z.string(),
+
+  extraction_result: stageResult.nullable(),
+  extraction_request_id: uuid.nullable(),
+  extraction_input_tokens: z.number().int().nullable(),
+  extraction_output_tokens: z.number().int().nullable(),
+  extraction_accounted: z.boolean(),
+
+  categorization_result: stageResult.nullable(),
+  categorization_request_id: uuid.nullable(),
+  categorization_input_tokens: z.number().int().nullable(),
+  categorization_output_tokens: z.number().int().nullable(),
+  categorization_accounted: z.boolean(),
 });
 
 export type AiJob = z.infer<typeof jobSchema>;
@@ -58,11 +72,11 @@ export type EnqueueResult =
       retryAt: string;
     };
 
+export type AiStage = "extraction" | "categorization";
+
 /**
  * Queue one LINE message while atomically reserving
  * the user's daily message quota.
- *
- * Duplicate messages never consume quota twice.
  */
 export async function enqueueAiJob(
   input: z.input<typeof enqueueSchema>,
@@ -118,6 +132,83 @@ export async function claimAiJob(): Promise<AiJob | null> {
 }
 
 /**
+ * Persist a completed AI stage while the worker
+ * still owns the active lease.
+ *
+ * Existing stage results cannot be overwritten.
+ */
+export async function saveAiJobStage(
+  jobId: string,
+  leaseToken: string,
+  stage: AiStage,
+  result: Record<string, unknown>,
+  requestId: string,
+  inputTokens: number,
+  outputTokens: number,
+): Promise<boolean> {
+  uuid.parse(jobId);
+  uuid.parse(leaseToken);
+  uuid.parse(requestId);
+  stageResult.parse(result);
+
+  z.number().int().nonnegative().max(10_000_000).parse(inputTokens);
+  z.number().int().nonnegative().max(10_000_000).parse(outputTokens);
+
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "save_ai_job_stage",
+    {
+      p_job_id: jobId,
+      p_lease_token: leaseToken,
+      p_stage: stage,
+      p_result: result,
+      p_request_id: requestId,
+      p_input_tokens: inputTokens,
+      p_output_tokens: outputTokens,
+    },
+  );
+
+  if (error) {
+    console.error("saveAiJobStage failed", error.code);
+    throw new Error("Could not persist AI processing stage.");
+  }
+
+  return z.boolean().parse(data);
+}
+
+/**
+ * Mark a persisted stage as accounted.
+ *
+ * Call only after record_gemini_token_usage succeeds.
+ */
+export async function markAiJobStageAccounted(
+  jobId: string,
+  leaseToken: string,
+  stage: AiStage,
+  requestId: string,
+): Promise<boolean> {
+  uuid.parse(jobId);
+  uuid.parse(leaseToken);
+  uuid.parse(requestId);
+
+  const { data, error } = await getSupabaseAdmin().rpc(
+    "mark_ai_job_stage_accounted",
+    {
+      p_job_id: jobId,
+      p_lease_token: leaseToken,
+      p_stage: stage,
+      p_request_id: requestId,
+    },
+  );
+
+  if (error) {
+    console.error("markAiJobStageAccounted failed", error.code);
+    throw new Error("Could not mark AI stage as accounted.");
+  }
+
+  return z.boolean().parse(data);
+}
+
+/**
  * Complete a job, provided its lease is still valid.
  */
 export async function completeAiJob(
@@ -151,7 +242,6 @@ export async function completeAiJob(
 
 /**
  * Retry or permanently fail a job.
- * Never store raw Gemini errors or financial text in error_code.
  */
 export async function failAiJob(
   jobId: string,
@@ -221,9 +311,6 @@ export async function finalizeAiProposal(
 
 /**
  * Defer an AI job until the next Bangkok quota reset.
- *
- * Does not consume a normal retry attempt.
- * Only the worker holding the current lease can defer it.
  */
 export async function deferAiJob(
   jobId: string,

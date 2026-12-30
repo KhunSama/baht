@@ -47,7 +47,11 @@ async function reserveGemini(
   globalLimit = 500,
 ) {
   const { rows } = await db.query<{
-    result: { allowed: boolean; usage_date: string };
+    result: {
+      allowed: boolean;
+      usage_date: string;
+      request_id: string | null;
+    };
   }>(
     `select public.reserve_gemini_request(
       $1::uuid, $2::integer, $3::integer
@@ -56,6 +60,25 @@ async function reserveGemini(
   );
 
   return rows[0].result;
+}
+
+async function recordTokens(
+  requestId: string,
+  inputTokens: number,
+  outputTokens: number,
+) {
+  const { rows } = await db.query<{
+    recorded: boolean;
+  }>(
+    `select public.record_gemini_token_usage(
+      $1::uuid,
+      $2::bigint,
+      $3::bigint
+    ) as recorded`,
+    [requestId, inputTokens, outputTokens],
+  );
+
+  return rows[0].recorded;
 }
 
 beforeAll(async () => {
@@ -75,8 +98,6 @@ describe("AI message quotas", () => {
       userId,
       "U-quota-owner",
       "message-1",
-      "ซื้อกาแฟ 85 บาท",
-      50,
     );
 
     expect(result.status).toBe("queued");
@@ -99,8 +120,6 @@ describe("AI message quotas", () => {
       userId,
       "U-quota-owner",
       "message-1",
-      "ซื้อกาแฟ 85 บาท",
-      50,
     );
 
     expect(result.status).toBe("duplicate");
@@ -117,10 +136,7 @@ describe("AI message quotas", () => {
     expect(rows[0].messages_accepted).toBe(1);
   });
 
-  
   it("rejects messages after the user's quota is exhausted", async () => {
-    // Use a fresh user so previous tests cannot affect
-    // this test's daily quota.
     const quotaUserId = await insertUser(
       db,
       "U-quota-limit-test",
@@ -159,8 +175,8 @@ describe("AI message quotas", () => {
       messages_accepted: number;
     }>(
       `select messages_accepted
-      from public.ai_usage_daily
-      where user_id = $1`,
+       from public.ai_usage_daily
+       where user_id = $1`,
       [quotaUserId],
     );
 
@@ -169,20 +185,24 @@ describe("AI message quotas", () => {
 
   it("rejects a LINE ID that does not belong to the user", async () => {
     await expect(
-      enqueue(
-        userId,
-        "U-quota-other",
-        "message-5",
-      ),
+      enqueue(userId, "U-quota-other", "message-5"),
     ).rejects.toThrow("Unauthorized AI job user");
   });
 
   it("attaches edit_proposal_id and clears editing_proposal_id when queuing an edit", async () => {
-    const editUserId = await insertUser(db, "U-quota-edit");
-    const proposalId = await insertProposal(db, { userId: editUserId });
+    const editUserId = await insertUser(
+      db,
+      "U-quota-edit",
+    );
+
+    const proposalId = await insertProposal(db, {
+      userId: editUserId,
+    });
 
     await db.query(
-      "update public.users set editing_proposal_id = $1 where id = $2",
+      `update public.users
+       set editing_proposal_id = $1
+       where id = $2`,
       [proposalId, editUserId],
     );
 
@@ -190,41 +210,69 @@ describe("AI message quotas", () => {
       editUserId,
       "U-quota-edit",
       "edit-msg-1",
-      "แก้เป็น 95 บาท",
-      50,
+      "เนื้อหมู 95 บาท",
     );
 
     expect(queued.status).toBe("queued");
 
-    const jobRow = await db.query<{ edit_proposal_id: string | null }>(
-      "select edit_proposal_id from public.ai_jobs where id = $1",
+    const jobRow = await db.query<{
+      edit_proposal_id: string | null;
+    }>(
+      `select edit_proposal_id
+       from public.ai_jobs
+       where id = $1`,
       [queued.job_id],
     );
+
     expect(jobRow.rows[0].edit_proposal_id).toBe(proposalId);
 
-    const userRow = await db.query<{ editing_proposal_id: string | null }>(
-      "select editing_proposal_id from public.users where id = $1",
+    const userRow = await db.query<{
+      editing_proposal_id: string | null;
+    }>(
+      `select editing_proposal_id
+       from public.users
+       where id = $1`,
       [editUserId],
     );
+
     expect(userRow.rows[0].editing_proposal_id).toBeNull();
   });
 });
 
-describe("Gemini request quotas", () => {
-  it("allows requests within the user's quota", async () => {
-    expect(
-      (await reserveGemini(otherUserId, 2, 500)).allowed,
-    ).toBe(true);
+describe("Gemini request quotas and usage ledger", () => {
+  it("allows requests within the user's quota and returns unique request IDs", async () => {
+    const first = await reserveGemini(otherUserId, 2, 500);
+    const second = await reserveGemini(otherUserId, 2, 500);
 
-    expect(
-      (await reserveGemini(otherUserId, 2, 500)).allowed,
-    ).toBe(true);
+    expect(first.allowed).toBe(true);
+    expect(second.allowed).toBe(true);
+
+    expect(first.request_id).toBeTruthy();
+    expect(second.request_id).toBeTruthy();
+    expect(first.request_id).not.toBe(second.request_id);
+
+    expect(first.usage_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(second.usage_date).toBe(first.usage_date);
   });
 
   it("rejects requests after the user's quota is exhausted", async () => {
-    expect(
-      (await reserveGemini(otherUserId, 2, 500)).allowed,
-    ).toBe(false);
+    const third = await reserveGemini(otherUserId, 2, 500);
+
+    expect(third.allowed).toBe(false);
+    expect(third.request_id).toBeNull();
+    expect(third.usage_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    const { rows } = await db.query<{
+      gemini_requests: number;
+    }>(
+      `select gemini_requests
+       from public.ai_usage_daily
+       where user_id = $1
+         and usage_date = $2::date`,
+      [otherUserId, third.usage_date],
+    );
+
+    expect(rows[0].gemini_requests).toBe(2);
   });
 
   it("enforces the global Gemini request quota", async () => {
@@ -233,15 +281,26 @@ describe("Gemini request quotas", () => {
       "U-quota-global",
     );
 
-    expect(
-      (await reserveGemini(anotherUserId, 100, 1)).allowed,
-    ).toBe(false);
+    const result = await reserveGemini(
+      anotherUserId,
+      100,
+      1,
+    );
+
+    expect(result.allowed).toBe(false);
+    expect(result.request_id).toBeNull();
   });
 
-  it("rejects inactive users in reserve_gemini_request", async () => {
-    const inactiveUserId = await insertUser(db, "U-quota-inactive");
+  it("rejects inactive users", async () => {
+    const inactiveUserId = await insertUser(
+      db,
+      "U-quota-inactive",
+    );
+
     await db.query(
-      "update public.users set is_active = false where id = $1",
+      `update public.users
+       set is_active = false
+       where id = $1`,
       [inactiveUserId],
     );
 
@@ -250,68 +309,181 @@ describe("Gemini request quotas", () => {
     ).rejects.toThrow("Unauthorized Gemini user");
   });
 
-  it("records actual token usage", async () => {
-    const { rows } = await db.query<{ recorded: boolean }>(
-      `select public.record_gemini_token_usage(
-        $1::uuid, 120, 80
-      ) as recorded`,
-      [otherUserId],
+  it("records actual token usage against the reservation date", async () => {
+    const reservation = await reserveGemini(
+      otherUserId,
+      100,
+      500,
     );
 
-    expect(rows[0].recorded).toBe(true);
+    expect(reservation.allowed).toBe(true);
+    expect(reservation.request_id).toBeTruthy();
 
-    const usage = await db.query<{
+    const recorded = await recordTokens(
+      reservation.request_id!,
+      120,
+      80,
+    );
+
+    expect(recorded).toBe(true);
+
+    const { rows } = await db.query<{
       input_tokens: number;
       output_tokens: number;
     }>(
       `select input_tokens, output_tokens
        from public.ai_usage_daily
        where user_id = $1
-         and usage_date = (
-           now() at time zone 'Asia/Bangkok'
-         )::date`,
-      [otherUserId],
+         and usage_date = $2::date`,
+      [otherUserId, reservation.usage_date],
     );
 
-    expect(Number(usage.rows[0].input_tokens)).toBe(120);
-    expect(Number(usage.rows[0].output_tokens)).toBe(80);
+    expect(Number(rows[0].input_tokens)).toBe(120);
+    expect(Number(rows[0].output_tokens)).toBe(80);
   });
 
-  it("attributes tokens to the reservation usage_date across midnight", async () => {
-    const midnightUserId = await insertUser(db, "U-quota-midnight");
-    const reservation = await reserveGemini(midnightUserId, 10, 500);
-    expect(reservation.allowed).toBe(true);
-
-    const { rows } = await db.query<{ recorded: boolean }>(
-      `select public.record_gemini_token_usage(
-        $1::uuid, 250, 40, $2::date
-      ) as recorded`,
-      [midnightUserId, reservation.usage_date],
+  it("attributes tokens to the original reservation date", async () => {
+    const midnightUserId = await insertUser(
+      db,
+      "U-quota-midnight",
     );
 
-    expect(rows[0].recorded).toBe(true);
+    const reservation = await reserveGemini(
+      midnightUserId,
+      10,
+      500,
+    );
 
-    const usage = await db.query<{
+    expect(reservation.allowed).toBe(true);
+
+    const recorded = await recordTokens(
+      reservation.request_id!,
+      250,
+      40,
+    );
+
+    expect(recorded).toBe(true);
+
+    const { rows } = await db.query<{
       input_tokens: number;
       output_tokens: number;
     }>(
       `select input_tokens, output_tokens
        from public.ai_usage_daily
-       where user_id = $1 and usage_date = $2::date`,
+       where user_id = $1
+         and usage_date = $2::date`,
       [midnightUserId, reservation.usage_date],
     );
 
-    expect(Number(usage.rows[0].input_tokens)).toBe(250);
-    expect(Number(usage.rows[0].output_tokens)).toBe(40);
+    expect(Number(rows[0].input_tokens)).toBe(250);
+    expect(Number(rows[0].output_tokens)).toBe(40);
+  });
+
+  it("returns false for an unknown request ID", async () => {
+    const unknownRequestId =
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+    const recorded = await recordTokens(
+      unknownRequestId,
+      100,
+      50,
+    );
+
+    expect(recorded).toBe(false);
+  });
+
+  it("does not double-count repeated accounting", async () => {
+    const accountingUserId = await insertUser(
+      db,
+      "U-quota-idempotent",
+    );
+
+    const reservation = await reserveGemini(
+      accountingUserId,
+      10,
+      500,
+    );
+
+    const first = await recordTokens(
+      reservation.request_id!,
+      100,
+      50,
+    );
+
+    const second = await recordTokens(
+      reservation.request_id!,
+      100,
+      50,
+    );
+
+    expect(first).toBe(true);
+    expect(second).toBe(true);
+
+    const { rows } = await db.query<{
+      input_tokens: number;
+      output_tokens: number;
+    }>(
+      `select input_tokens, output_tokens
+       from public.ai_usage_daily
+       where user_id = $1
+         and usage_date = $2::date`,
+      [accountingUserId, reservation.usage_date],
+    );
+
+    expect(Number(rows[0].input_tokens)).toBe(100);
+    expect(Number(rows[0].output_tokens)).toBe(50);
+  });
+
+  it("rejects conflicting accounting retries", async () => {
+    const conflictUserId = await insertUser(
+      db,
+      "U-quota-conflict",
+    );
+
+    const reservation = await reserveGemini(
+      conflictUserId,
+      10,
+      500,
+    );
+
+    await recordTokens(
+      reservation.request_id!,
+      100,
+      50,
+    );
+
+    await expect(
+      recordTokens(
+        reservation.request_id!,
+        200,
+        80,
+      ),
+    ).rejects.toThrow("Conflicting Gemini accounting retry");
   });
 
   it("enforces user quota under concurrent reservations", async () => {
-    const raceUserId = await insertUser(db, "U-quota-race");
-    const results = await Promise.all(
-      Array.from({ length: 6 }, () => reserveGemini(raceUserId, 3, 500)),
+    const raceUserId = await insertUser(
+      db,
+      "U-quota-race",
     );
 
-    const allowedCount = results.filter((r) => r.allowed).length;
+    const results = await Promise.all(
+      Array.from(
+        { length: 6 },
+        () => reserveGemini(raceUserId, 3, 500),
+      ),
+    );
+
+    const allowedCount = results.filter(
+      (result) => result.allowed,
+    ).length;
+
     expect(allowedCount).toBe(3);
+
+    const successfulIds = results
+      .filter((result) => result.allowed)
+      .map((result) => result.request_id);
+
+    expect(new Set(successfulIds).size).toBe(3);
   });
 });

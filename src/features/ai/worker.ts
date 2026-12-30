@@ -10,7 +10,11 @@ import {
   type AiJob,
 } from "./jobs";
 
-import { processTransaction } from "./process-transaction";
+import {
+  processTransaction,
+  AiStageLeaseExpiredError,
+} from "./process-transaction";
+
 import { AiQuotaExceededError } from "./usage";
 
 import {
@@ -32,7 +36,6 @@ export type WorkerResult =
   | { status: "failed" }
   | { status: "lease_expired" };
 
-/** The job id is the default retry key, so LINE accepts the final notice only once. */
 function notify(
   job: AiJob,
   text: string,
@@ -45,10 +48,6 @@ function notify(
   );
 }
 
-/**
- * For an edit: cancel the old proposal and give the model both texts.
- * Returns null if the old proposal can no longer be changed.
- */
 async function buildInput(job: AiJob): Promise<string | null> {
   if (!job.edit_proposal_id) return job.message_text;
 
@@ -59,7 +58,6 @@ async function buildInput(job: AiJob): Promise<string | null> {
 
   if (!old) return null;
 
-  // "already_cancelled" means an earlier attempt of this job cancelled it.
   const outcome = await cancelTransactionProposal(
     job.user_id,
     old.id,
@@ -84,12 +82,6 @@ async function buildInput(job: AiJob): Promise<string | null> {
   ].join("\n");
 }
 
-/**
- * Defer a job until the next Bangkok quota reset.
- *
- * Quota exhaustion is not a processing failure and must
- * not consume the normal retry allowance.
- */
 async function handleQuotaExhaustion(
   job: AiJob,
 ): Promise<WorkerResult> {
@@ -106,17 +98,14 @@ async function handleQuotaExhaustion(
     return { status: "lease_expired" };
   }
 
-  // The original LINE acknowledgement has already been sent.
-  // Use the lease token as the retry key so it never collides
-  // with the final outcome notification sent under job.id.
   await notify(
     job,
     [
-      "💜 ตอนนี้ Baht ใช้โควต้า AI ประจำวันครบแล้วครับ",
+      "⏳ ขณะนี้ Baht ใช้โควตา AI ประจำวันครบแล้ว",
       "",
-      "ระบบจะเก็บรายการนี้ไว้และลองประมวลผลอีกครั้งหลังเที่ยงคืนตามเวลาไทย",
+      "ระบบจะพักการประมวลผลรายการของคุณไว้ชั่วคราว และจะกลับมาประมวลผลอีกครั้งหลังเที่ยงคืนตามเวลาประเทศไทย",
       "",
-      "ขอบคุณที่ใช้ Baht ครับ!",
+      "ขอบคุณที่ใช้ Baht 💜",
     ].join("\n"),
     job.lease_token,
   ).catch(() => undefined);
@@ -135,6 +124,8 @@ export async function processNextAiJob(): Promise<WorkerResult> {
     return { status: "failed" };
   }
 
+  const leaseToken = job.lease_token;
+
   try {
     const input = await buildInput(job);
 
@@ -143,7 +134,7 @@ export async function processNextAiJob(): Promise<WorkerResult> {
 
       const completed = await completeAiJob(
         job.id,
-        job.lease_token,
+        leaseToken,
         null,
       );
 
@@ -153,7 +144,8 @@ export async function processNextAiJob(): Promise<WorkerResult> {
     }
 
     const result = await processTransaction(
-      job.user_id,
+      job,
+      leaseToken,
       input,
       new Date(job.created_at),
     );
@@ -163,7 +155,7 @@ export async function processNextAiJob(): Promise<WorkerResult> {
 
       const completed = await completeAiJob(
         job.id,
-        job.lease_token,
+        leaseToken,
         null,
       );
 
@@ -177,7 +169,7 @@ export async function processNextAiJob(): Promise<WorkerResult> {
 
       const completed = await completeAiJob(
         job.id,
-        job.lease_token,
+        leaseToken,
         null,
       );
 
@@ -208,7 +200,7 @@ export async function processNextAiJob(): Promise<WorkerResult> {
 
     const completed = await finalizeAiProposal(
       job.id,
-      job.lease_token,
+      leaseToken,
       proposal.id,
     );
 
@@ -220,12 +212,14 @@ export async function processNextAiJob(): Promise<WorkerResult> {
       : { status: "lease_expired" };
 
   } catch (error) {
-    // Quota exhaustion is not a normal retryable failure.
+    if (error instanceof AiStageLeaseExpiredError) {
+      return { status: "lease_expired" };
+    }
+
     if (error instanceof AiQuotaExceededError) {
       return handleQuotaExhaustion(job);
     }
 
-    // Do not log message contents, API keys, or raw Gemini errors.
     const status = (
       error as { status?: unknown } | null
     )?.status;
@@ -239,7 +233,7 @@ export async function processNextAiJob(): Promise<WorkerResult> {
 
     const updated = await failAiJob(
       job.id,
-      job.lease_token,
+      leaseToken,
       code,
       delay,
     );
@@ -248,7 +242,6 @@ export async function processNextAiJob(): Promise<WorkerResult> {
       return { status: "lease_expired" };
     }
 
-    // Last attempt: tell the user, but never let this hide the job result.
     if (job.attempts >= job.max_attempts) {
       await notify(
         job,
