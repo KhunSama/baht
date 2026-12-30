@@ -30,16 +30,44 @@ const noStoreHeaders = {
 };
 
 function logFailure(stage: string, error?: unknown) {
-  const safeError =
-    error instanceof Error
-      ? error.message
-      : "Unknown error";
+  if (error instanceof Error) {
+    console.error(`[LINE AUTH] ${stage}`, {
+      name: error.name,
+      message: error.message.slice(0, 300),
+    });
+    return;
+  }
 
-  console.error(`[LINE AUTH] ${stage}:`, safeError);
+  if (error && typeof error === "object") {
+    const value = error as Record<string, unknown>;
+
+    console.error(`[LINE AUTH] ${stage}`, {
+      status:
+        typeof value.status === "number"
+          ? value.status
+          : undefined,
+      error:
+        typeof value.error === "string"
+          ? value.error.slice(0, 100)
+          : undefined,
+      errorDescription:
+        typeof value.error_description === "string"
+          ? value.error_description.slice(0, 300)
+          : undefined,
+      code:
+        typeof value.code === "string"
+          ? value.code.slice(0, 80)
+          : undefined,
+    });
+
+    return;
+  }
+
+  console.error(`[LINE AUTH] ${stage}: Unknown error type`);
 }
 
 export async function POST(request: NextRequest) {
-  // STEP 1: Verify origin.
+  // STEP 1: Verify request origin.
   const origin = request.headers.get("origin");
 
   if (origin !== request.nextUrl.origin) {
@@ -49,7 +77,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 2: Rate limiting.
+  // STEP 2: Apply authentication rate limiting.
   const forwardedIp = request.headers.get(
     "x-vercel-forwarded-for",
   );
@@ -83,7 +111,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 3: Read bounded body.
+  // STEP 3: Read a bounded request body.
   let rawBody: string;
 
   try {
@@ -112,7 +140,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 4: LINE configuration.
+  // STEP 4: Validate LINE configuration.
   const channelId = process.env.LINE_LOGIN_CHANNEL_ID;
 
   if (!channelId) {
@@ -145,7 +173,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 6: Verify LINE token.
+  // STEP 6: Verify LINE ID token.
   let verification: Response;
 
   try {
@@ -173,9 +201,23 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // STEP 7: Capture LINE's safe error response.
   if (!verification.ok) {
+    let lineError: unknown = {};
+
+    try {
+      lineError = await verification.json();
+    } catch {
+      lineError = {};
+    }
+
     logFailure("LINE_VERIFICATION_REJECTED", {
       status: verification.status,
+      ...(lineError &&
+      typeof lineError === "object" &&
+      !Array.isArray(lineError)
+        ? lineError
+        : {}),
     });
 
     return NextResponse.json(
@@ -184,7 +226,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 7: Validate claims.
+  // STEP 8: Validate verified token claims.
   let verifiedBody: unknown;
 
   try {
@@ -198,7 +240,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const verified = verifiedTokenSchema.safeParse(verifiedBody);
+  const verified = verifiedTokenSchema.safeParse(
+    verifiedBody,
+  );
 
   if (
     !verified.success ||
@@ -213,7 +257,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 8: Resolve Baht account.
+  // STEP 9: Resolve the existing Baht account.
   let userResult;
 
   try {
@@ -251,7 +295,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 9: Allowlist.
+  // STEP 10: Enforce the LINE allowlist.
   const allowed = new Set(
     (process.env.LINE_ALLOWED_USER_IDS ?? "")
       .split(",")
@@ -266,7 +310,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // STEP 10: Create session.
+  // STEP 11: Create the authenticated Baht session.
   try {
     await createSession({
       userId: user.id,
