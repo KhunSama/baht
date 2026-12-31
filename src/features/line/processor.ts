@@ -51,6 +51,12 @@ export type ProcessorDeps = {
     text: string,
   ): Promise<EnqueueResult>;
 
+  enqueueImage(
+    userId: string,
+    lineUserId: string,
+    messageId: string,
+  ): Promise<void>;
+
   confirmProposal(
     userId: string,
     proposalId: string,
@@ -195,6 +201,18 @@ async function dispatch(
           replyToken,
           messages.welcome,
         );
+        return;
+      }
+
+      if (event.message?.type === "image") {
+        const messageId = event.message.id;
+        if (!messageId) {
+          await deps.reply(replyToken, messages.unsupported);
+          return;
+        }
+
+        await deps.enqueueImage(user.id, lineUserId, messageId);
+        await deps.reply(replyToken, messages.receiptReceived);
         return;
       }
 

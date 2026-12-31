@@ -18,6 +18,7 @@ function createDeps() {
     cancelProposal: vi.fn().mockResolvedValue("cancelled" as const),
     reply: vi.fn().mockResolvedValue(undefined),
     enqueueText: vi.fn().mockResolvedValue(undefined),
+    enqueueImage: vi.fn().mockResolvedValue(undefined),
   } satisfies ProcessorDeps;
 
   return deps;

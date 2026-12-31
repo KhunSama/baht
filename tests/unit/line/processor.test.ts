@@ -35,6 +35,8 @@ function makeDeps(overrides: Partial<ProcessorDeps> = {}) {
       status: "queued" as const,
     })),
 
+    enqueueImage: vi.fn(async () => undefined),
+
     confirmProposal: vi.fn(async () => "confirmed" as const),
 
     startEdit: vi.fn(async () => true),
@@ -188,7 +190,26 @@ describe("approved user", () => {
     expect(deps.reply).toHaveBeenCalledWith("t", messages.welcome);
   });
 
-  it.each(["image", "sticker", "audio", "video"])(
+  it("queues an image message for background receipt ingestion", async () => {
+    const event: LineEvent = {
+      ...textEvent(APPROVED),
+      message: { id: "image-message-1", type: "image" },
+    };
+
+    expect(await processEvent(event, deps)).toBe("processed");
+    expect(deps.enqueueImage).toHaveBeenCalledWith(
+      USER_ID,
+      APPROVED,
+      "image-message-1",
+    );
+    expect(deps.enqueueText).not.toHaveBeenCalled();
+    expect(deps.reply).toHaveBeenCalledWith(
+      "reply-token",
+      messages.receiptReceived,
+    );
+  });
+
+  it.each(["sticker", "audio", "video"])(
     "gets a polite unsupported reply for %s messages",
     async (type) => {
       const event: LineEvent = {

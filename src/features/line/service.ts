@@ -1,5 +1,6 @@
 import "server-only";
 import { enqueueAiJob } from "@/features/ai/jobs";
+import { enqueueReceiptIngestionJob } from "@/features/receipts/jobs";
 import { z } from "zod";
 import { getLineEnv } from "@/lib/env";
 import { replyText } from "@/lib/line/client";
@@ -75,6 +76,9 @@ function createDeps(): ProcessorDeps {
       return user.is_active ? { id: user.id } : null;
     },
 
+    enqueueImage: async (userId, lineUserId, lineMessageId) => {
+      await enqueueReceiptIngestionJob({ userId, lineUserId, lineMessageId });
+    },
     enqueueText: async (
       userId,
       lineUserId,

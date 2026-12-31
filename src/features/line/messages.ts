@@ -29,8 +29,13 @@ export const messages = {
   editPrompt: "✏️ ต้องการแก้อะไรครับ? เช่น “แก้เป็น 150 บาท” หรือ “หมวดอาหาร”",
 
   unsupported: [
-    "ขออภัย ตอนนี้ Baht รองรับเฉพาะข้อความตัวอักษร",
-    "Sorry, only text messages are supported for now.",
+    "ขออภัย Baht ยังไม่รองรับข้อความประเภทนี้ครับ",
+    "Sorry, this message type is not supported yet.",
+  ].join("\n"),
+
+  receiptReceived: [
+    "ได้รับรูปใบเสร็จแล้วครับ 💜",
+    "กำลังจัดเก็บรูปภาพอย่างปลอดภัย แล้วจะเตรียมข้อมูลให้ตรวจสอบก่อนบันทึก",
   ].join("\n"),
 
   /** The user's own LINE ID is safe to show them; it lets them ask for access. */
