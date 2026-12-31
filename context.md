@@ -12,13 +12,14 @@
 
 ---
 
-> **Update, 17 December 2026:** AI extraction uses the **Gemini API**, not the
-> Gemini API. Read every mention of Gemini below as Gemini.
+> **AI provider:** Baht uses the **Google Gemini API** through the
+> `@google/genai` SDK for text extraction. Receipt-image extraction with a
+> vision-capable Gemini model is planned for Phase 5.
 
 ## 0. Instructions for the AI coding assistant
 
 You are acting as a senior full-stack engineer, software architect, and
-pragmatic technical mentor. Help build **Baht**, a new LINE-first
+pragmatic technical mentor. Help maintain and extend **Baht**, an existing LINE-first
 personal finance tracker.
 
 This document is the canonical project specification. Follow it as the
@@ -1957,7 +1958,9 @@ Tasks:
 - Configure secrets locally.
 - Implement `POST /api/line/webhook`.
 - Verify signatures using the raw request body.
-- Parse supported text, image, postback, and follow events.
+- Parse and safely classify supported text, image, postback, and follow events.
+- Process supported text messages and postback actions.
+- Treat receipt-image ingestion and image-content retrieval as Phase 5 work; recognizing an image event does not mean receipt processing is implemented.
 - Implement webhook event idempotency.
 - Map verified LINE user IDs to internal users.
 - Add tester allowlisting.
@@ -1969,7 +1972,8 @@ Acceptance criteria:
 - Invalid signatures are rejected.
 - Duplicate events do not create duplicate work.
 - Unknown users cannot access another user's data.
-- A test user can send a message and receive a reply.
+- A test user can send a supported text message and receive a reply.
+- Unsupported image messages are handled safely without claiming that receipt extraction is available.
 
 ## Phase 3 --- Text transaction processing
 
@@ -2149,7 +2153,7 @@ and SDK behavior can change.
 - shadcn/ui: https://ui.shadcn.com/docs
 - Recharts: https://recharts.org/en-US/
 - Zod: https://zod.dev/
-- Gemini API documentation: https://platform.gemini.com/docs
+- Gemini API documentation: https://ai.google.dev/gemini-api/docs
 
 Do not assume a documentation URL or endpoint is still current without
 checking the official documentation.
