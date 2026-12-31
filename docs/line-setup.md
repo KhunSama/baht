@@ -1,6 +1,6 @@
 # LINE setup
 
-Baht talks to LINE through a **Messaging API channel** attached to a LINE Official Account. This page covers the Phase 2 pieces: the webhook and the tester allowlist. LIFF (the dashboard) is configured in Phase 4.
+Baht talks to LINE through a **Messaging API channel** attached to a LINE Official Account. This page documents the deployed LINE integration: Messaging API webhook, tester allowlist, LINE Login and LIFF dashboard. Receipt-image message processing is planned for Phase 5 and is not yet implemented.
 
 ## 1. Secrets
 
@@ -8,10 +8,11 @@ Put these in `.env.local` for local work and in your hosting provider's environm
 
 | Variable                    | Where to find it (LINE Developers console)        | Visibility  |
 | --------------------------- | ------------------------------------------------- | ----------- |
-| `LINE_CHANNEL_ID`           | Channel → Basic settings                          | server-only |
-| `LINE_CHANNEL_SECRET`       | Channel → Basic settings                          | server-only |
-| `LINE_CHANNEL_ACCESS_TOKEN` | Channel → Messaging API → Channel access token    | server-only |
+| `LINE_LOGIN_CHANNEL_ID`     | LINE Login channel → Basic settings (channel ID, not LIFF ID) | server-only |
+| `LINE_CHANNEL_SECRET`       | Messaging API channel → Basic settings             | server-only |
+| `LINE_CHANNEL_ACCESS_TOKEN` | Messaging API channel → Messaging API → Channel access token | server-only |
 | `LINE_ALLOWED_USER_IDS`     | Comma-separated LINE user IDs of approved testers | server-only |
+| `NEXT_PUBLIC_LIFF_ID`       | LIFF app → LIFF ID                                 | public       |
 
 Changing environment variables on Vercel requires a **redeploy** before they take effect.
 
@@ -24,7 +25,11 @@ Changing environment variables on Vercel requires a **redeploy** before they tak
 
 LINE cannot reach `localhost`. For local development, expose your dev server with an HTTPS tunnel and use the tunnel URL as the webhook URL.
 
-## 3. Tester allowlist
+## 3. LINE Login and LIFF
+
+The dashboard is served at `/dashboard`. Configure the LIFF app Endpoint URL to `https://<your-production-domain>/dashboard` (currently `https://baht-eight.vercel.app/dashboard`). Set `NEXT_PUBLIC_LIFF_ID` to the LIFF ID. Set `LINE_LOGIN_CHANNEL_ID` to the numeric LINE Login channel ID; do not use the LIFF ID or the Messaging API channel ID. The backend verifies the LIFF ID token with LINE before creating a Baht session.
+
+## 4. Tester allowlist
 
 Only LINE accounts listed in `LINE_ALLOWED_USER_IDS` can use Baht. Everyone else is told it is invite-only.
 
@@ -37,7 +42,7 @@ To approve someone:
 
 Removing an ID revokes access. To block a user who is still listed, set `is_active = false` on their row in the `users` table.
 
-## 4. What the webhook does
+## 5. What the webhook does
 
 1. Reads the **raw** request body and verifies `x-line-signature` (HMAC-SHA256 with the channel secret, constant-time compare). Invalid or missing signatures get `401` and nothing is processed.
 2. Parses the events; a malformed event is skipped without dropping the others.
@@ -48,7 +53,7 @@ Removing an ID revokes access. To block a user who is still listed, set `is_acti
 
 Logs contain counts and safe error codes only, never message text or tokens.
 
-## Troubleshooting
+## 6. Troubleshooting
 
 | Symptom                               | Likely cause                                                                   |
 | ------------------------------------- | ------------------------------------------------------------------------------ |
@@ -59,7 +64,7 @@ Logs contain counts and safe error codes only, never message text or tokens.
 | Approved but still told "invite-only" | ID not in `LINE_ALLOWED_USER_IDS`, a typo or space, or not redeployed          |
 | Error `claim_webhook_event` not found | Migration `20261216000001_webhook_idempotency.sql` was not applied to Supabase |
 
-## Background worker
+## 7. Background worker
 
 The webhook processes queued messages after it replies. A Supabase Cron job picks up anything left over (retries, timeouts). Run this once in the SQL Editor, with your own domain and `AI_WORKER_SECRET`. Do not commit the real values.
 

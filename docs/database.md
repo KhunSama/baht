@@ -1,6 +1,8 @@
 # Database
 
-Baht uses **Supabase PostgreSQL**. The schema lives in `supabase/migrations/` and is the single source of truth. Never change tables by clicking in the dashboard; add a new migration instead.
+> Updated 31 December 2026. This document describes the current migration set in `supabase/migrations/`.
+
+Baht uses **Supabase PostgreSQL**. The schema lives in `supabase/migrations/` and is the single source of truth. Never change tables by clicking in the dashboard; add a new migration instead. The current schema includes receipt metadata and a private Storage bucket, but the application does not yet implement the complete LINE image-ingestion and Gemini receipt-extraction workflow (Phase 5).
 
 ## Migrations
 
@@ -17,6 +19,14 @@ Baht uses **Supabase PostgreSQL**. The schema lives in `supabase/migrations/` an
 | `20261216000006_line_delivery_lifecycle.sql` | Delivery claim, completion and failure                                                                     |
 | `20261216000007_finalize_ai_delivery.sql`    | `finalize_ai_proposal()`                                                                                   |
 | `20261217000001_edit_and_privacy.sql`        | Edit state, text scrubbing, `purge_old_ai_jobs()`                                                          |
+| `20261223000001_atomic_proposal_edit.sql`    | Atomic transaction-proposal edit lifecycle |
+| `20261223000002_auth_rate_limit.sql`          | Hashed-identifier authentication rate limiting |
+| `20261223000003_revocable_sessions.sql`       | Revocable application sessions |
+| `20261223000004_ai_usage_quotas.sql`          | Per-user and global AI usage quotas |
+| `20261223000005_ai_job_quota_deferral.sql`    | Defer AI jobs until the next Bangkok quota reset |
+| `20261228000001_ai_quota_hardening.sql`       | Harden AI quota enforcement |
+| `20261228000002_gemini_usage_ledger.sql`      | Idempotent Gemini request reservations and token accounting |
+| `20261228000003_ai_job_processing_stages.sql` | Persist extraction/categorization stages and accounting state |
 
 Migrations run in filename order. Create new ones with a later timestamp prefix.
 
@@ -98,7 +108,7 @@ The unique index on `line_webhook_event_id` decides the winner, so two simultane
 
 - **Row Level Security is ON for every table with no policies.** The browser-facing roles (`anon`, `authenticated`) can read and write nothing, and their default privileges are revoked.
 - Only server code using `SUPABASE_SERVICE_ROLE_KEY` can access data. That key **bypasses RLS**, so every query for private data must be filtered by the authenticated user's internal id. Access goes through `src/lib/supabase/server.ts`, which is `server-only`.
-- The `receipts` Storage bucket is **private** (10 MB, JPEG/PNG/WebP). Serve images only through short-lived signed URLs.
+- The `receipts` Storage bucket is **private** (10 MB, JPEG/PNG/WebP). The initial receipt metadata constraint allows up to 20 MB, so Phase 5 must reconcile this mismatch and enforce one effective limit before upload. Serve images only through short-lived signed URLs.
 - When you add a table in a later migration, enable RLS on it and revoke privileges from `anon`/`authenticated` as the second migration does.
 
 ## Seed data and re-running

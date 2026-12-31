@@ -2,10 +2,10 @@
 
 > **Document type:** Source of truth for product and engineering\
 > **Project name:** Baht\
-> **Status:** Greenfield / not yet implemented\
+> **Status:** Phases 0–4 implemented; security hardening completed; Phase 5 (receipt extraction) is next.\
 > **Primary audience:** Claude (AI coding assistant), developers,
 > project collaborators\
-> **Last updated:** 14 December 2026\
+> **Last updated:** 31 December 2026\
 > **Initial target:** Polished portfolio project for the owner and a
 > small group of testers\
 > **Product tagline:** Your money, one message away.
@@ -13,7 +13,7 @@
 ---
 
 > **Update, 17 December 2026:** AI extraction uses the **Gemini API**, not the
-> OpenAI API. Read every mention of OpenAI below as Gemini.
+> Gemini API. Read every mention of Gemini below as Gemini.
 
 ## 0. Instructions for the AI coding assistant
 
@@ -24,19 +24,15 @@ personal finance tracker.
 This document is the canonical project specification. Follow it as the
 source of truth unless the user explicitly changes a requirement.
 
-### 0.1 Greenfield rule
+### 0.1 Existing-project rule
 
-This is a completely new project. Do not reuse, assume, or refer to
-implementation details from any previous project named Baht. In
-particular:
+This document now describes the **existing Baht repository and deployed application**, not a greenfield project. Before changing anything:
 
-- Do not assume an existing repository, codebase, Supabase project,
-  database, schema, authentication setup, hosting account, or
-  deployment.
-- Do not carry over a previous web application architecture.
-- Do not assume that any feature has already been implemented.
-- Treat every infrastructure resource as not yet created until the
-  user confirms otherwise.
+- Inspect the current repository and relevant files; do not recreate existing infrastructure or features.
+- Treat the implementation in source code and applied migrations as the operational baseline. Use this document for intended product behavior and architecture, and update it when implementation decisions change.
+- Do not assume local, Preview and Production configuration are identical.
+- Never invent credentials, project IDs, domains, LINE channel IDs or secrets.
+- Do not claim a feature is implemented merely because it appears in the original product specification or roadmap. Use the current status section and repository evidence.
 
 ### 0.2 How to work with the user
 
@@ -474,14 +470,14 @@ storage
 Validation Zod Runtime validation of
 requests and AI output
 
-AI OpenAI API Message extraction,
+AI Gemini API Message extraction,
 receipt extraction,
 insights
 
 Testing Vitest Unit and integration
 tests
 
-Browser testing Playwright End-to-end tests
+Browser testing Playwright (not currently installed; add only when E2E tests are introduced) End-to-end tests
 
 Hosting Vercel Next.js deployment
 
@@ -580,7 +576,7 @@ signatures, or SDK behavior.
                           |
               +-----------+-----------+
               |                       |
-         Supabase                 OpenAI API
+         Supabase                 Gemini API
        PostgreSQL             Text / Vision / Insights
        Private Storage
               |
@@ -633,7 +629,7 @@ Responsible for:
 - Storing receipt files privately.
 - Enforcing relational constraints and indexes.
 
-### OpenAI API
+### Gemini API
 
 Responsible for:
 
@@ -1591,7 +1587,7 @@ baht/
 │   ├── lib/
 │   │   ├── line/
 │   │   ├── supabase/
-│   │   ├── openai/
+│   │   ├── ai/
 │   │   ├── auth/
 │   │   ├── validation/
 │   │   ├── security/
@@ -1643,27 +1639,25 @@ Create `.env.example` with placeholders only.
 Suggested variables:
 
 ```dotenv
-# Application
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-APP_SESSION_SECRET=
+# Application (server-only session signing secret)
+BAHT_SESSION_SECRET=
+AUTH_RATE_LIMIT_SECRET=
 
 # LINE
-LINE_CHANNEL_ID=
+LINE_LOGIN_CHANNEL_ID=
 LINE_CHANNEL_SECRET=
 LINE_CHANNEL_ACCESS_TOKEN=
+LINE_ALLOWED_USER_IDS=
 NEXT_PUBLIC_LIFF_ID=
 
 # Supabase
 NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
 SUPABASE_SERVICE_ROLE_KEY=
 
-# OpenAI
-OPENAI_API_KEY=
-OPENAI_MODEL=
-
-# Optional asynchronous processing
-QUEUE_PROVIDER=
+# Gemini and background worker (server-only)
+GEMINI_API_KEY=
+AI_WORKER_ENABLED=false
+AI_WORKER_SECRET=
 ```
 
 Important notes:
@@ -1674,7 +1668,7 @@ Important notes:
   prefix for secrets.
 - `SUPABASE_SERVICE_ROLE_KEY` must remain server-only.
 - `LINE_CHANNEL_SECRET`, `LINE_CHANNEL_ACCESS_TOKEN`,
-  `OPENAI_API_KEY`, and `APP_SESSION_SECRET` must remain server-only.
+  `GEMINI_API_KEY`, and `BAHT_SESSION_SECRET` must remain server-only.
 - Do not commit `.env.local`.
 - Do not paste real secrets into chat, source code, screenshots, or
   GitHub.
@@ -1843,7 +1837,7 @@ Recommended initial hosting:
 - Supabase hosted PostgreSQL and private Storage.
 - LINE Messaging API and LIFF configuration pointing to the deployed
   domain.
-- OpenAI API accessed only by the backend.
+- Gemini API accessed only by the backend.
 
 Before production:
 
@@ -1882,6 +1876,27 @@ job mechanism when asynchronous processing is required.
 
 Do not choose a queue provider until the hosting constraints and
 expected workload are understood.
+
+---
+
+# Current implementation status (31 December 2026)
+
+This section takes precedence over older planning language elsewhere in this specification.
+
+| Area | Current status | Evidence / notes |
+|---|---|---|
+| Phase 0 — project foundation | Complete | Next.js, TypeScript, Tailwind, linting, environment template and repository setup exist. |
+| Phase 1 — database foundation | Complete | Supabase schema, migrations, constraints, RLS and PGlite migration tests exist. |
+| Phase 2 — LINE integration | Complete | Signed webhook handling, event idempotency, allowlisting, LINE replies and background delivery exist. |
+| Phase 3 — text transaction processing | Complete | Gemini extraction, categorization, validation, durable jobs and proposal lifecycle exist. |
+| Phase 4 — LIFF and dashboard | Complete | LINE Login, server sessions, dashboard APIs and financial visualizations are deployed. Production login and dashboard loading were manually verified on 30 December 2026. |
+| Security hardening | Implemented; local checks passed | Latest recorded run: 257 tests, TypeScript, production build and npm audits passed. This is not a third-party penetration test or a guarantee of security. |
+| Phase 5 — receipt extraction | Not started | Existing receipt metadata schema and private Storage foundation exist; LINE image ingestion and receipt extraction pipeline are not implemented. |
+| Phase 6 — AI insights and polish | Planned | Not yet treated as implemented. |
+
+Recorded production URL: `https://baht-eight.vercel.app`.
+
+Recorded test result is a point-in-time result from the development session. Re-run checks on the current commit before releases. Do not infer that every security edge case has been tested against live Production; worker recovery and rollback tests use PGlite.
 
 ---
 
@@ -2084,7 +2099,7 @@ Topic Decision
 ---
 
 Product LINE-first personal finance tracker
-Project status Completely new greenfield project
+Project status Existing production-deployed application; Phase 5 next
 Main interaction LINE chatbot + LIFF dashboard
 Transaction input Text messages and receipt images
 AI level Moderate: extraction, categorization, spending insights
@@ -2094,7 +2109,7 @@ Frontend Next.js + React + TypeScript
 Backend Next.js Route Handlers and server-side services
 Database Supabase PostgreSQL
 Receipt storage Private Supabase Storage
-AI provider OpenAI API
+AI provider Google Gemini API (`@google/genai`)
 UI styling Tailwind CSS + shadcn/ui
 Charts Recharts
 Validation Zod
@@ -2134,7 +2149,7 @@ and SDK behavior can change.
 - shadcn/ui: https://ui.shadcn.com/docs
 - Recharts: https://recharts.org/en-US/
 - Zod: https://zod.dev/
-- OpenAI API documentation: https://platform.openai.com/docs
+- Gemini API documentation: https://platform.gemini.com/docs
 
 Do not assume a documentation URL or endpoint is still current without
 checking the official documentation.
@@ -2143,30 +2158,22 @@ checking the official documentation.
 
 # 21. First instruction to Claude: begin development
 
-Start by helping the user with **Phase 0 --- Repository and project
-foundation**.
+Start by inspecting the current repository and helping the user with the next uncompleted milestone. The current next milestone is **Phase 5 --- Receipt extraction**.
 
 Your first response should:
 
-1.  Acknowledge that Baht is a completely new project.
-2.  Ask whether the user has already created an empty project
-    folder/repository or wants to initialize it from scratch, if this is
-    not clear from the current environment.
-3.  Inspect the available project files before making changes if you
-    have repository access.
-4.  Recommend the exact project initialization command for the user's
-    operating system and the current Next.js setup.
-5.  Explain the purpose of the important setup choices in
-    beginner-friendly language.
-6.  Guide the user through the first milestone without jumping ahead to
-    LINE, Supabase, or AI integration before the foundation is ready.
+1. Inspect the current repository, working tree and relevant implementation before making changes.
+2. Identify the next incomplete milestone; do not repeat completed setup phases.
+3. Explain the purpose of proposed changes in beginner-friendly language.
+4. Provide complete replacement source for existing files when editing them, as requested by the project owner.
+5. Use migrations for database changes and tests for security- or data-integrity-sensitive behavior.
+6. Keep the application runnable and verify each coherent milestone before deployment.
 
 When working in an environment with direct repository access, inspect
 first and make changes only within the Baht project. Do not overwrite
 unrelated files.
 
-**Do not implement all phases at once.** Finish Phase 0, verify it,
-summarize what was created, and then guide the user to Phase 1.
+**Do not implement all phases at once.** Continue from the current phase, verify each milestone, update documentation, and deploy only after local and staging checks pass.
 
 The objective is a clean, secure, maintainable, portfolio-quality Baht
 application built step by step.
