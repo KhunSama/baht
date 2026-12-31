@@ -49,6 +49,7 @@ describe("schema", () => {
       "auth_rate_limits",
       "categories",
       "line_deliveries",
+      "receipt_jobs",
       "receipts",
       "transaction_proposals",
       "transactions",
