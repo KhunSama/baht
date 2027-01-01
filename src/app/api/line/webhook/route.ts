@@ -96,6 +96,14 @@ export async function POST(request: NextRequest) {
       channelSecret,
     )
   ) {
+    console.warn("[LINE WEBHOOK] Signature verification failed", {
+      hasSignature: Boolean(
+        request.headers.get("x-line-signature"),
+      ),
+      bodyLength: Buffer.byteLength(rawBody, "utf8"),
+      host: request.headers.get("host"),
+      deployment: process.env.VERCEL_URL ?? "unknown",
+    });
     return fail(
       401,
       "INVALID_SIGNATURE",
